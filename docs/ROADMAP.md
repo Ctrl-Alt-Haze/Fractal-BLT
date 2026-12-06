@@ -1,520 +1,254 @@
-# Fractal-BLT Development Roadmap
+# Fractal-BLT roadmap
 
-**Last Updated:** December 6, 2026  
-**Status:** Pre-launch — building toward v1.0  
-**Branch:** master (tracking milestones)
+**Updated:** 6 December 2026, after a local .NET 10 build of `master` and of PR #1 (`f75e0be`).
+**Status:** The first real decoder exists on an unmerged branch. The public site and the tagged releases still describe a finished GPU MoE runtime.
 
----
+This is an ordered list of milestones. Each one has a definition of done and a command someone else can re-run. Nothing below is a claim that a later milestone already works.
 
-## Executive Summary
+## What was actually run
 
-Fractal-BLT aims to deliver a **zero-allocation .NET NativeAOT runtime** for streaming MoE model weights from NVMe to GPU over PCIe. This roadmap charts an honest path from the current state (a CPU-only Qwen2.5-0.5B inference prototype in PR #1) to a launch-ready v1.0 that can credibly back its headline claims with working code, reproducible benchmarks, and transparent documentation.
+SDK: **.NET 10.0.404** (`dotnet --list-sdks` also showed 9.0.321). .NET 10 is a shipped LTS. An earlier draft of this file said it did not exist. That was wrong: the machine used for the draft only had the 9.0 SDK installed.
 
-### Current State (December 2026)
+Machine: 4 vCPUs, Intel Xeon family 6 model 207, AVX-512, no GPU (`libcuda.so` absent). Same CPU class named in the PR #1 description.
 
-**What is real:**
-- Float32 CPU decoder for Qwen2.5-0.5B-Instruct (~1300 LOC in `FractalInfer/`)
-- BPE tokenizer, safetensors parser, RMSNorm, NeoX RoPE, GQA with KV cache, SwiGLU
-- Test infrastructure comparing C# output vs HuggingFace transformers
-- ~15 tok/s decode on 4 vCPUs (Intel Xeon, AVX-512 build)
-- NativeAOT publish pipeline (though targeting non-existent .NET 10)
+| Tree | Commit | `dotnet build Fractal-BLT.slnx -c Release` | `dotnet test` |
+| --- | --- | --- | --- |
+| `master` | `10a15cc` | Succeeded. 0 warnings, 0 errors. | 10 passed. The two CUDA tests returned immediately because no driver was present, and the CPU smoke test only asserts `true`. |
+| PR #1, no weights | `f75e0be` | Succeeded. 0 warnings, 0 errors. | 19 passed. The tokenizer golden and the Hugging Face parity test printed `SKIP` and still counted as passed. |
+| PR #1, weights present, `FRACTAL_REQUIRE_HF_PARITY=1` | `f75e0be` | (already built) | Tokenizer goldens matched. Prefill max abs logit difference **4.43458557e-5** at index 82956 (C# 6.38668203, HF 6.38672638). Greedy decoding matched **32/32** tokens. Text starts `Paris. It is the largest city in Europe`. |
 
-**What is stub/incomplete:**
-- FractalServe `/v1/chat/completions` returns 501 (scripted response with opt-in flag)
-- No GPU inference path (only startup CUDA calls)
-- No real ternary quantization (ModelHarvester deletes source file, doesn't implement 1.58-bit)
-- No expert paging (ModelSwapRouter has PTX string, copies bytes, doesn't page experts)
-- HNSW graph never builds edges
-- HiveMind/SpeculativeDecoder are concept stubs
-- LlamaTransformer has empty QKV/attention implementations
+NativeAOT publish of `FractalInfer.Cli` (`linux-x64`, `/p:PublishAot=true`, `/p:IlcInstructionSet=native`, warnings as errors) produced a 2.4 MB ELF. Bench, weights already loaded, prompt `The capital of France is`, 128 prefill tokens, 32 decode steps, context 512:
 
-**Critical blockers for external credibility:**
-1. **Non-existent .NET version**: All projects target `net10.0`; .NET 10 isn't released. CI fails at setup.
-2. **Committed binaries**: 149 MB of release ZIPs in repo root (GitHub anti-pattern).
-3. **Overclaims in docs**: "2.4µs AVX2 SIMD Retrieval," "TMA GPUDirect Weight Streaming," "1.58-Bit Ternary Quantization" described as working features when code is stub.
-4. **No working GPU path**: Despite headline claim about "NVMe to GPU over PCIe," current code is CPU-only.
-5. **Missing basic repo hygiene**: No PR templates, no issue templates, no CI badges, no actual benchmark comparisons in README.
+| Build | Prefill | Decode |
+| --- | --- | --- |
+| JIT, `dotnet` test host, `simd=avx512`, 4 threads | 128 tokens in 1.203 s, **106.4 tok/s** | 32 forwards in 1.703 s, **18.8 tok/s** |
+| NativeAOT, instruction set `native`, `simd=avx512` | 128 tokens in 1.119 s, **114.4 tok/s** | 32 forwards in 1.744 s, **18.3 tok/s** |
 
----
+PR #1's own table, from an earlier run on this CPU class, was about 15 tok/s decode (15.4 NativeAOT AVX-512, 14.4 for the `x86-64-v3` publish CI is supposed to make). This re-run is faster, not slower. The `x86-64-v3` publish and the Windows publish were not repeated here. There is no GPU number, because this machine has no GPU.
 
-## Why Projects Go Viral: Lessons from llama.cpp, Ollama, llama2.c
+GitHub Actions run 43536678508 (14 November 2026, PR #1) failed in about two seconds. The job annotation is: "The job was not started because your account is locked due to a billing issue." No compile step ran. `master` has no build workflow in the repo. The Pages deploys in October 2026 succeeded.
 
-**Research findings** (web search, Dec 2026):
+`FractalChat`, `FractalCore`, and `FractalBLT.SDK` are not in `Fractal-BLT.slnx`. They build on the PR branch. `FractalChat` emits warning CA2024.
 
-1. **llama.cpp** (100k+ stars):
-   - Made LLMs run on **consumer hardware** (RPi, old GPUs, laptops)
-   - **Single binary**, easy deployment
-   - **Aggressive quantization** (GGUF 2–8 bit) fit big models in small RAM
-   - CPU/GPU flexibility, works without expensive hardware
-   - **Reproducible, honest benchmarks** vs ONNX/PyTorch
-   - Became the **de facto standard** (GGUF format adoption across ecosystem)
+## Where the code is
 
-2. **Ollama** (189k+ stars, $65M funding):
-   - Wrapper over llama.cpp with **zero-friction UX**: `ollama pull`, `ollama run`
-   - **Docker-like mental model** everyone understood instantly
-   - Curated model registry, Modelfiles for shareability
-   - OpenAI-compatible API (existing tools work unchanged)
-   - **Solved distribution**, not inference (but that was enough)
+On PR #1, `FractalInfer` is a float32 CPU decoder for Qwen2.5-0.5B-Instruct: safetensors load, BPE, RMSNorm, NeoX RoPE, grouped-query attention, KV cache, SwiGLU, tied LM head, greedy and temperature sampling, and the `fractal-infer` CLI. That branch's README already says this, and it labels the rest as stubs.
 
-3. **llama2.c** (20.5k stars):
-   - **700 lines of pure C**, deliberately minimal and hackable
-   - Educational: people learn by reading it
-   - Proof that micro-LLMs (100M–1B) have strong domain performance
-   - Weekend project that taught fundamentals
+Still stubs, on `master` and on PR #1 (the PR says so, and the sources match):
 
-4. **.NET inference engines** (TensorSharp, dotLLM, LLamaSharp):
-   - LLamaSharp wins by wrapping llama.cpp (safe, proven)
-   - dotLLM (pure C#) is 0.66–0.88× llama.cpp decode, 2–5× slower prefill
-   - TensorSharp shows promise on multi-GPU MoE, but workload-specific
-   - **No .NET engine has gone viral** — C/C++ still dominates local inference
+- `FractalServe` `/v1/chat/completions` returns 501 unless `FRACTAL_EXPERIMENTAL_STUB_CHAT=1`, which restores a fixed word list prefixed with `[experimental-stub, not model output]`. On `master` the same route returns that word list with no label.
+- `LlamaTransformer`: RMSNorm runs. QKV and attention are empty. The output projection, SwiGLU, and LM head are comments.
+- `ModelHarvester.SquashToTernary` is a threshold packer and deletes the source file. It is not 1.58-bit quantization.
+- `ModelSwapRouter` holds a PTX string and copies a byte range. It does not page experts.
+- `ZeroAllocHnswGraph`: the cosine SIMD path is real. Edges are never built.
+- `HiveMindOrchestrator` and `SpeculativeDecoder` drafts are scripted.
+- CUDA Driver and cuFile P/Invoke declarations exist. They are not a model runner.
 
-### Fractal-BLT's Credible Unique Angle
+`local-wip/qwen3-moe-squasher` is unmerged. Its splitter shards a full-precision Qwen3-30B-A3B checkpoint. It does not quantize, and that branch's server does not compile on its own. The private C/Vulkan engine in `Ctrl-Alt-Haze/OpureSovereign` was not available here and is not a dependency of this plan.
 
-**".NET NativeAOT MoE streaming runtime for Blackwell-class GPUs with NVMe expert offload."**
+## The five problems that matter
 
-- **Target user**: .NET shops that want private, on-prem MoE inference without Python stack
-- **Unique tech**: Zero-allocation C#, NVMe→VRAM streaming for 30B+ MoE on 16GB RTX 5070 Ti
-- **Comparable to**: llama.cpp (inference) + Ollama (distribution) but for .NET ecosystem
-- **Not trying to replace**: llama.cpp on CPU (it's faster), Python serving stacks (they're mature)
-- **Niche**: Organizations that chose .NET, need air-gapped inference, run Blackwell/NVMe
+1. **The public face describes a finished product.** `master`'s README, release `v2.0.0` ("Sovereign Apex", 6 October 2026), and release `v1.1.0` ("End-to-End Physical MoE Forward Pass", "all simulated outputs have been removed") describe TMA GPUDirect streaming, a 2.4 µs HNSW lookup, 1.58-bit quantization, and 30B MoE on a 16 GB RTX 5070 Ti. The live site at https://ctrl-alt-haze.github.io/Fractal-BLT/ is a CLI simulator. One table is marked "ILLUSTRATIVE TARGET". The Q&A is not: it says tests "routinely blast 116 MB ... in precisely 34 milliseconds" and that Phase 18 is a complete Llama transformer. PR #1 rewrites the README and some markdown. It does not replace `docs/index.html`, so merging it does not fix the site.
 
-**Why this could work:**
-- .NET has 5M+ developers who prefer not switching to Python/C++
-- Blackwell generation (RTX 50-series) is brand new (Q4 2026 launch)
-- MoE models (Qwen3, Mixtral, DeepSeek) are production-ready and need efficient serving
-- NVMe expert swapping is under-explored (papers exist, few implementations)
+2. **The headline capability is not implemented.** There is no GPU forward pass, no expert paging, and no real ternary format. The only model that runs is float32 Qwen2.5-0.5B on CPU, and only on the unmerged branch.
 
-**Why this could fail:**
-- Needs to prove competitive performance vs llama.cpp/vLLM on GPU
-- .NET ecosystem already has LLamaSharp (which wraps llama.cpp)
-- Building from scratch vs wrapping is high-risk, high-effort
-- Overclaiming early kills trust (HN/Reddit will roast vapourware)
+3. **Old binaries are in the git tree, and the tags point at the stub server.** Four zips in the repo root total 149,042,379 bytes. The linux zip contains `FractalServe` dated 7 September 2026, not `fractal-infer`. The same four files are the assets of release v1.1.0. Deleting them from the tip does not remove them from history.
 
----
+4. **Several "passes" do not run the thing they name.** CUDA tests `return` when the driver is missing and still pass. The CPU pipeline smoke test asserts `true`. Without weights, the parity test skips and passes. `master`'s chat route answers from a keyword list. `SquashToTernary` deletes the file it was given.
 
-## Launch Readiness Definition of Done
+5. **GitHub Actions has never executed the new CI, and the repo has no contribution scaffolding.** The workflow file on PR #1 asks for `dotnet-version: 10.0.x`, which is a real SDK. The runs died on a billing lock before setup. There are no issue templates and no pull-request template. `CONTRIBUTING.md` tells contributors to preserve a 10.06 MB footprint that was never measured on a model runner.
 
-A **launch-ready v1.0** must:
+## What similar projects actually got credit for
 
-1. ✅ **Build on standard tooling** (released .NET SDK, no fiction)
-2. ✅ **Run one model end-to-end** on GPU with NVMe expert streaming
-3. ✅ **Publish honest benchmarks** vs llama.cpp on same hardware (RTX 5070 Ti)
-4. ✅ **Document what's real** vs future work (no overclaims)
-5. ✅ **Ship binary release** (GitHub Releases, not committed ZIPs)
-6. ✅ **One-command quickstart** that runs in <5 minutes
-7. ✅ **Demo GIF/video** showing real inference (not scripted output)
-8. ✅ **Working CI** with test status badge in README
-9. ✅ **Issue/PR templates** + CONTRIBUTING guide
-10. ✅ **GitHub Pages site** matches actual capabilities
+Checked against public pages on 6 December 2026. Star counts move. These are the figures those pages showed then, not a promise about today.
 
----
+- **llama.cpp** (past 100k stars by a March 2026 community post). A small C/C++ runtime, one binary, quantization that fits useful models in ordinary RAM, and numbers other people could re-run. GGUF became a format other projects ship.
+- **Ollama** (about 189k stars on its GitHub page). It did not invent the engine. `ollama pull` / `ollama run`, a model list, and an OpenAI-compatible API removed the setup work. A July 2026 secondary write-up attributed a $65M round to that distribution layer.
+- **llama2.c** (about 20.5k stars). One short C file that infers a small Llama. People starred it because they could read it.
+- **.NET engines.** LLamaSharp wraps llama.cpp. [dotLLM](https://kokosa.dev/blog/2026/dotllm/) is pure C# and, in that author's own CPU table, about 0.66–0.88× llama.cpp on decode and slower on prefill. TensorSharp publishes workload-specific GPU comparisons. None of them is the default way people run a local model.
 
-## Milestone Plan
+The pattern that holds: a small thing that runs, a command someone else can copy, and no number the code cannot reproduce. Wrappers win when they remove a step. A second engine wins only when it does something the default engine does not.
 
-### Milestone 0: Repository Hygiene & Build Health (1–2 weeks)
-**Goal:** Fix critical blockers so external contributors can build and test.
+## The angle that is still available
 
-**Tasks:**
-1. **Fix .NET version**:
-   - Change all `.csproj` from `net10.0` to `net9.0` (latest released)
-   - Update CI workflow to use `dotnet-version: "9.0.x"`
-   - Verify build passes on GitHub Actions
-2. **Remove committed binaries**:
-   - Delete `Fractal-BLT-*-v1.1.0.zip` files from repo root
-   - Add `*.zip` to `.gitignore`
-   - Use GitHub Releases for future binaries
-3. **Add CI status badge** to README
-4. **Create PR/issue templates**:
-   - `.github/PULL_REQUEST_TEMPLATE.md`
-   - `.github/ISSUE_TEMPLATE/bug_report.md`
-   - `.github/ISSUE_TEMPLATE/feature_request.md`
-5. **Update README**:
-   - Remove claims about working features that are stubs
-   - Add "Project Status" section: "Currently in development. CPU inference working, GPU path under construction."
-   - Remove "2.4µs SIMD" and "TMA GPUDirect" from headline (move to future goals)
-6. **Update docs to match reality**:
-   - `docs/index.md`: mark experimental features clearly
-   - `docs/ARCHITECTURE.md`: label stubs
+A .NET 10 NativeAOT runtime that keeps a large mixture-of-experts model on an RTX 5070 Ti (16 GB) by paging experts from NVMe, for people who want that in-process with the rest of a .NET app.
 
-**Definition of Done:**
-- ✅ CI passes on master and PR branches
-- ✅ `dotnet build` and `dotnet test` work with .NET 9 SDK
-- ✅ No committed binaries in repo
-- ✅ README accurately describes current capabilities
-- ✅ At least 3 external users can clone, build, and run tests without help
+That sentence is a target. The code today can support only the first half of a smaller sentence: a .NET 10 NativeAOT float32 CPU decoder for Qwen2.5-0.5B that matches Hugging Face eager logits. llama.cpp already covers general CPU and GPU inference, and it is faster and more complete. LLamaSharp already embeds it in .NET. The opening, if the later milestones land, is NVMe expert paging on a 16 GB Blackwell card with the orchestration written in C#, not another CPU decoder.
 
-**Reproducible Benchmark:**
+## Launch bar
+
+v1 is launch-ready when all of these are true:
+
+- [ ] One model runs on the RTX 5070 Ti, and experts that do not fit in 16 GB are read from NVMe during generation.
+- [ ] A table on the README compares Fractal-BLT and llama.cpp on that same machine, same model, same prompt lengths. Both commands are written down.
+- [ ] README, release notes, and https://ctrl-alt-haze.github.io/Fractal-BLT/ describe only what that tag runs. Charts use labels or patterns, not red-versus-green alone.
+- [ ] A new user reaches a generated sentence with one documented command.
+- [ ] A short recording shows that command, not the scripted chat route and not the Pages terminal simulator.
+- [ ] GitHub Actions runs the test job, including the parity test with weights (`FRACTAL_REQUIRE_HF_PARITY=1`), and the badge is on the README.
+- [ ] Binaries are release assets. They are not files in the git tree.
+- [ ] Issue templates, a pull-request template, and a CONTRIBUTING page that matches the code.
+- [ ] The license stays Apache-2.0, which is what `LICENSE` and the GitHub license API already say.
+
+Do not reuse the v1.0.0, v1.1.0, or v2.0.0 tags for this. Those tags already exist and their notes overclaim. The CPU decoder, when it is merged, wants its own tag whose notes say "float32 CPU, Qwen2.5-0.5B".
+
+## Milestone 1 — Land the CPU decoder
+
+Merge PR #1. Do not retarget the projects off `net10.0`. The SDK is real, the solution builds, and the parity test passes.
+
+Done when:
+
+- [ ] `master` contains `FractalInfer` at or after `f75e0be`.
+- [ ] On a machine with the .NET 10 SDK, `dotnet build Fractal-BLT.slnx -c Release` succeeds.
+- [ ] After `bash scripts/download-qwen25-0.5b.sh models/Qwen2.5-0.5B-Instruct` and `FRACTAL_REQUIRE_HF_PARITY=1`, `dotnet test FractalInfer.Tests -c Release` passes and prints a max abs logit difference under `1e-2`, plus 32 matching greedy tokens.
+- [ ] A tag exists whose notes say the binary is float32 CPU only. Suggested name: `v0.3.0-cpu-qwen25`. Assets are uploaded to that GitHub Release, not committed.
+
+Re-run:
+
 ```bash
-# On Ubuntu 24.04 with .NET 9 SDK:
-git clone https://github.com/Ctrl-Alt-Haze/Fractal-BLT.git
-cd Fractal-BLT
-dotnet test --logger "console;verbosity=normal"
-# Expected: All tests pass (or skip gracefully if model not downloaded)
+bash scripts/download-qwen25-0.5b.sh models/Qwen2.5-0.5B-Instruct
+FRACTAL_MODEL_DIR=models/Qwen2.5-0.5B-Instruct FRACTAL_REQUIRE_HF_PARITY=1 \
+  dotnet test FractalInfer.Tests -c Release
+dotnet publish FractalInfer.Cli/FractalInfer.Cli.csproj -c Release -r linux-x64 \
+  --self-contained true /p:PublishAot=true /p:IlcInstructionSet=native
+./bin/Release/net10.0/linux-x64/publish/fractal-infer bench \
+  --model models/Qwen2.5-0.5B-Instruct --raw \
+  --prompt "The capital of France is" \
+  --prefill-tokens 128 --max-new-tokens 32 --context 512
 ```
 
----
+Record the printed `prefill_tok_s` and `decode_tok_s` next to the CPU name. The 6 December 2026 numbers are in the table at the top of this file.
 
-### Milestone 1: Merge PR #1 & Establish CPU Baseline (Immediate)
-**Goal:** Get the working CPU Qwen2.5 implementation into master as a known-good baseline.
+## Milestone 2 — Make the public repo match the code
 
-**Tasks:**
-1. Review PR #1 for merge:
-   - Verify claims: logit parity test, 15 tok/s decode benchmark
-   - Fix any trivial issues (e.g., .NET version if Milestone 0 not done first)
-   - Ensure tests are runnable (download script works, dependencies clear)
-2. Merge PR #1 to master
-3. Tag release `v0.1.0-cpu-baseline`:
-   - Publish NativeAOT binaries for linux-x64, win-x64 to GitHub Releases
-   - Include `README-RELEASE.md` with quickstart instructions
-4. Update GitHub Pages with CPU-only status
+This is the work that stops a Hacker News thread from being about the demo instead of the decoder.
 
-**Definition of Done:**
-- ✅ PR #1 merged to master
-- ✅ Release binaries available via GitHub Releases (not committed)
-- ✅ CPU inference benchmark reproducible by external users
-- ✅ At least one external user confirms they ran `fractal-infer generate` successfully
+Done when:
 
-**Reproducible Benchmark:**
+- [ ] `docs/index.html` no longer simulates GPUDirect, a 1.58-bit squasher, or a finished Llama forward pass. The Pages site shows the CPU quickstart and a link to this roadmap. Status is a word ("CPU only"), not a green dot by itself.
+- [ ] `master`'s README is the PR #1 README, or something equally plain.
+- [ ] The four `Fractal-BLT-*-v1.1.0.zip` files are gone from the tip, and `*.zip` is in `.gitignore`. History still contains them; say so if anyone asks why the pack stays large.
+- [ ] Release notes for v1.1.0 and v2.0.0 gain a line at the top: those tags do not run a language model. The v1.1.0 sentence "all simulated outputs have been removed" is not left as the current description.
+- [ ] GitHub Actions billing is unlocked, the PR #1 workflow runs, and a badge is on the README. If billing stays locked, the README says the checks are not running and points at the command in Milestone 1.
+- [ ] `.github/PULL_REQUEST_TEMPLATE.md` and an issue template exist. `CONTRIBUTING.md` no longer requires a 10.06 MB footprint.
+
+Check:
+
 ```bash
-# On 4-core x86-64 CPU:
-./fractal-infer bench --model models/Qwen2.5-0.5B-Instruct \
+# tip of master has no zip archives
+git ls-files '*.zip'   # prints nothing
+# the site source no longer contains the fake transfer line
+git grep -n "116 MB" docs || echo "site copy cleared"
+```
+
+## Milestone 3 — Same math on the RTX 5070 Ti
+
+Keep Qwen2.5-0.5B. Do not start with a 30B MoE. `FractalBridge` already declares the CUDA Driver API; this milestone is a forward pass that uses it, then a comparison against llama.cpp on the same card.
+
+Done when:
+
+- [ ] `fractal-infer generate --device cuda` prints text for Qwen2.5-0.5B on the 5070 Ti.
+- [ ] A test compares GPU logits to the CPU logits (or to the same Hugging Face eager dump) and records the max abs difference. Agree the tolerance in the test name before collecting the number. `1e-3` is a reasonable starting bar for float16 GPU versus float32 CPU; change it if the run shows a different gap, and write down why.
+- [ ] The README table has Fractal-BLT and llama.cpp, same GPU, same model file family, same prompt lengths. Both commands are in the table. There is no target tok/s in this document, because none has been measured on that GPU.
+
+Re-run, and fill the table with whatever it prints:
+
+```bash
+./fractal-infer bench --model models/Qwen2.5-0.5B-Instruct --device cuda \
   --raw --prompt "The capital of France is" \
   --prefill-tokens 128 --max-new-tokens 32 --context 512
-# Expected output: Prefill ~80+ tok/s, Decode ~14+ tok/s (AVX2 build)
-# Compare to llama.cpp with same model on same CPU
 ```
 
----
+Run llama.cpp's `llama-bench` (or `llama-cli`) on the same prompt lengths and put both command lines under the table.
 
-### Milestone 2: CUDA Qwen2.5 Inference (3–4 weeks)
-**Goal:** Implement GPU inference path for the same Qwen2.5-0.5B model (no MoE yet).
+## Milestone 4 — A MoE that does not fit in 16 GB
 
-**Tasks:**
-1. Create `FractalInfer.Cuda` project:
-   - CUDA Driver API P/Invoke wrappers
-   - Float16 GEMM kernels (via cuBLAS or custom PTX)
-   - Device memory management (cudaMalloc/cudaMemcpy)
-   - KV cache on GPU
-2. Implement `Qwen2Model.ForwardGpu()`:
-   - Upload embeddings to VRAM
-   - Run transformer layers on GPU
-   - Return logits to CPU for sampling
-3. Add `--device cuda` flag to `fractal-infer` CLI
-4. Write GPU parity test:
-   - Compare GPU logits vs CPU logits (tolerance 1e-3)
-   - Ensure greedy tokens match
-5. Benchmark on RTX 5070 Ti:
-   - Measure prefill/decode tok/s
-   - Compare vs llama.cpp CUDA build
-6. Document GPU setup requirements (CUDA version, driver)
+Use the Qwen3-30B-A3B checkpoint the repo already talks about. `local-wip/qwen3-moe-squasher` can shard the full-precision file. It is not the serving path. Read the expert count from that model's `config.json` when the file is on disk; do not copy a count from memory into the README.
 
-**Definition of Done:**
-- ✅ `fractal-infer generate --device cuda` runs Qwen2.5-0.5B on GPU
-- ✅ GPU logits match CPU logits within 1e-3
-- ✅ Benchmark table: Fractal-BLT vs llama.cpp on RTX 5070 Ti (same model, BF16/F16)
-- ✅ Performance within 0.7–1.0× of llama.cpp (acceptable for v1)
+Done when:
 
-**Reproducible Benchmark:**
-```bash
-# On RTX 5070 Ti (16 GB VRAM):
-./fractal-infer bench --model models/Qwen2.5-0.5B-Instruct \
-  --device cuda --prompt "The capital of France is" \
-  --prefill-tokens 512 --max-new-tokens 128 --context 2048
-# Expected: Prefill >500 tok/s, Decode >50 tok/s (depends on GEMM optimization)
-# Document actual numbers vs llama.cpp in release notes
+- [ ] Generation runs on the 5070 Ti with only a subset of experts resident.
+- [ ] The run prints resident experts, VRAM used, and bytes read from the NVMe device per generated token.
+- [ ] A cold run and a warm run are both in the notes, so cache hits are visible.
+- [ ] The README says this is expert paging, and it links the command.
+
+The benchmark is that command's own log. Publish the tok/s it measures.
+
+## Milestone 5 — A real smaller weight format
+
+Start with a format that already has a known comparison point (int8, or a GGUF-style int4), on Qwen2.5-0.5B, where the float32 parity test already exists. Ternary 1.58-bit stays later. `SquashToTernary` must stop deleting the source file as soon as anyone touches that class.
+
+Done when:
+
+- [ ] A command writes a quantized file and `fractal-infer` loads it.
+- [ ] The same parity prompt reports the logit gap against the float32 run, and a short generation is kept so quality is visible.
+- [ ] File size of the float32 (or BF16) weights and of the quantized file are both in the README.
+
+Theoretical "4× smaller" is not a result. The result is the two file sizes.
+
+## Milestone 6 — The HTTP server returns model tokens
+
+Replace the 501 / keyword route with the decoder from Milestone 3 or 4.
+
+Done when:
+
+- [ ] `POST /v1/chat/completions` streams tokens from the loaded model.
+- [ ] An integration test fails if the body contains `[experimental-stub` or the old fixed sentence.
+- [ ] A curl example in the README is the one that was run.
+
+## Milestone 7 — Launch
+
+Done when the launch bar above is checked, and:
+
+- [ ] The recording shows the one-command quickstart producing text.
+- [ ] Five people who are not the author have run that command and said where it failed.
+- [ ] The post for Hacker News, r/LocalLLaMA, and X links the benchmark table and states the CPU-only and GPU limits in the first paragraph. Draft it. Do not post it until the bar is met.
+
+Suggested first paragraph, fill in the measured numbers:
+
+> Fractal-BLT is a .NET 10 NativeAOT decoder. On an RTX 5070 Ti it runs \<model\> at \<tok/s\> decode, against llama.cpp at \<tok/s\> on the same box. Experts that do not fit in 16 GB are read from NVMe (\<bytes/token\>). It does not do \<list the gaps\>.
+
+## After v1
+
+Only after the launch bar is true:
+
+- Faster GPU kernels, if the Milestone 3 table says they are needed.
+- More architectures (Llama, Mistral, Mixtral, DeepSeek), one at a time, each with the same parity test.
+- A 1.58-bit experiment, compared with the int4 file from Milestone 5 on the same prompts. The OpureSovereign C/Vulkan sources are the intended reference for that kernel, if access exists then. They are not required to ship v1.
+- Batching, a second GPU, GGUF import.
+- A NuGet package so a .NET app can call the runner in-process. That is the distribution step Ollama showed is worth more than another kernel.
+
+## Risks
+
+| Risk | What to do |
+| --- | --- |
+| The GPU path is much slower than llama.cpp | Publish the table anyway. The project is still a .NET in-process runner. Do not hide the ratio. |
+| NVMe paging is too slow to be useful | Milestone 4 is the test. If bytes/token dominate, say so and keep the resident-expert design. |
+| CUDA work stalls | Milestone 3 stays on one dense model and the existing driver P/Invoke. No second architecture until that bench exists. |
+| LLamaSharp already covers .NET | Do not compete on CPU tok/s. The milestone list is the difference: paging on a 16 GB card. |
+| The public site stays up while the code is unfinished | Milestone 2 is before any announcement. It is a small edit, and it is the one that prevents the roast. |
+
+## For contributors
+
+1. Re-run the Milestone 1 commands and paste the output on your CPU.
+2. If you have an RTX 5070 Ti, Milestone 3 is the useful bench. Other GPUs are welcome as extra rows, labeled with the card name.
+3. Documentation fixes that delete an unsupported number are in scope.
+4. A pull request that adds a feature not in this list needs a parity check and a command. A rewrite of the CPU math needs a bench that beats the table at the top of this file.
+
+## Charts
+
+The owner is colourblind. Any figure uses a label or a pattern as well as a colour.
+
+- Blue / orange, blue / yellow, or blue / grey are fine.
+- Red versus green as the only difference is not.
+- A status is the word "pass" or "fail", or a check mark, not a coloured dot alone.
+- The current Pages header uses a green "SYS.STATUS: NOMINAL" pulse. Milestone 2 removes that.
+
+```
+Fractal-BLT (●─●─●)    llama.cpp (■---■---■)
+Prefill tok/s:  <measured> (●)     <measured> (■)
+Decode tok/s:   <measured> (●)     <measured> (■)
 ```
 
----
+## Next action
 
-### Milestone 3: MoE Support & Expert Paging Prototype (4–6 weeks)
-**Goal:** Load a small MoE model (e.g., Qwen3-14B-A2.5B) with expert swapping from NVMe.
-
-**Tasks:**
-1. Implement MoE architecture:
-   - Router layer (pick top-K experts)
-   - Expert loading from disk (mmap or async I/O)
-   - Expert cache (keep N experts in VRAM, LRU eviction)
-2. Create `ModelSwapRouter`:
-   - Load expert weights from NVMe on-demand
-   - Implement simple caching strategy (LRU or static assignment)
-   - Measure expert swap latency (should be <100ms per expert)
-3. Test on Qwen3-14B-A2.5B:
-   - 2 active experts per token, ~40 total experts
-   - Fit 4–8 experts in VRAM, page rest from NVMe
-4. Benchmark inference with expert swapping:
-   - Measure effective tok/s with cold/warm expert cache
-   - Document memory/disk I/O requirements
-5. Compare to loading full model in VRAM (if fits)
-
-**Definition of Done:**
-- ✅ MoE model (Qwen3-14B-A2.5B or similar) runs on RTX 5070 Ti (16 GB VRAM)
-- ✅ Expert paging from NVMe works (not all experts in VRAM)
-- ✅ Measured expert swap overhead <100ms
-- ✅ Effective inference speed documented (tok/s with paging)
-- ✅ Comparison vs full VRAM load (if applicable) or llama.cpp CPU offload
-
-**Reproducible Benchmark:**
-```bash
-# On RTX 5070 Ti + NVMe SSD:
-./fractal-infer bench --model models/Qwen3-14B-A2.5B \
-  --device cuda --expert-cache-size 8 --expert-storage nvme \
-  --prompt "Explain quantum computing" --max-new-tokens 256
-# Expected: Effective 20–40 tok/s with expert swapping
-# Document: expert cache hit rate, swap latency, VRAM usage
-```
-
----
-
-### Milestone 4: Quantization & Memory Optimization (3–4 weeks)
-**Goal:** Implement real quantization (start with 8-bit or 4-bit, NOT 1.58-bit ternary initially).
-
-**Tasks:**
-1. Implement INT8 quantization:
-   - Per-tensor or per-channel scales
-   - Quantize/dequantize on GPU during forward pass
-   - Test parity with float16 (acceptable degradation <1% perplexity)
-2. Implement INT4 quantization (optional for v1):
-   - Use same approach as GGUF Q4_K_M
-   - Test on Qwen2.5-0.5B first, then MoE model
-3. Benchmark quantized inference:
-   - Measure memory savings (expect ~4× for INT8, ~8× for INT4)
-   - Measure speed impact (may be slower on GPU without optimized kernels)
-4. Update README with quantization support
-
-**Definition of Done:**
-- ✅ INT8 quantization working for at least one model
-- ✅ Quantized model fits in less memory (measured)
-- ✅ Parity test shows <1% perplexity degradation vs float16
-- ✅ Benchmark table includes quantized variants
-
-**Reproducible Benchmark:**
-```bash
-# Quantize model:
-./fractal-quantize --model models/Qwen2.5-0.5B-Instruct \
-  --output models/Qwen2.5-0.5B-Instruct-int8 --format int8
-
-# Run quantized:
-./fractal-infer generate --model models/Qwen2.5-0.5B-Instruct-int8 \
-  --device cuda --prompt "Tell me a story"
-# Expected: Comparable output quality, 4× less VRAM usage
-```
-
----
-
-### Milestone 5: HTTP API Server (2–3 weeks)
-**Goal:** Make FractalServe a real OpenAI-compatible inference server (replace stub).
-
-**Tasks:**
-1. Implement `/v1/chat/completions`:
-   - Load model in background on startup
-   - Queue/process requests (single concurrent user for v1)
-   - Stream SSE responses (real tokens, not scripted)
-   - Support temperature, max_tokens, stop sequences
-2. Add `/v1/models` endpoint (list loaded model)
-3. Add health check endpoint
-4. Document API usage (curl examples, OpenAI SDK compatibility)
-5. Write integration test (send HTTP request, verify response)
-
-**Definition of Done:**
-- ✅ `FractalServe` runs inference via HTTP API
-- ✅ OpenAI SDK can connect and generate text
-- ✅ At least one external user confirms API works with their client
-- ✅ No more 501 responses (unless model not loaded)
-
-**Reproducible Benchmark:**
-```bash
-# Start server:
-./FractalServe --model models/Qwen2.5-0.5B-Instruct --device cuda
-
-# Test with curl:
-curl http://localhost:5000/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{"model":"qwen2.5","messages":[{"role":"user","content":"Hello"}]}'
-# Expected: JSON response with generated text
-```
-
----
-
-### Milestone 6: Launch Preparation (2 weeks)
-**Goal:** Polish for public announcement (HN, r/LocalLLaMA, X).
-
-**Tasks:**
-1. Create demo GIF/video:
-   - Show one-command install/run
-   - Show live inference (terminal or API)
-   - Upload to README (not committed binary, link to GitHub release asset)
-2. Write comprehensive README:
-   - Clear "What is this?" section
-   - Honest performance comparison table vs llama.cpp
-   - Installation instructions (one-command if possible)
-   - Quickstart example (<5 min to first inference)
-   - Roadmap link
-   - Limitations section (what's NOT ready)
-3. Prepare benchmarks:
-   - Run full benchmark suite on target hardware
-   - Document hardware specs, OS, driver versions
-   - Include comparison vs llama.cpp (same hardware, same model)
-   - Include comparison vs Python stacks (optional, nice-to-have)
-4. Update GitHub Pages site:
-   - Match README content
-   - Add benchmark page
-   - Add architecture diagrams (future work vs current state)
-5. Prepare announcement posts:
-   - HN: "Fractal-BLT: MoE inference in .NET with NVMe expert streaming"
-   - Reddit r/LocalLLaMA: Focus on NVMe paging for 16 GB GPUs
-   - X: Short demo clip + link
-6. Set up monitoring/analytics (GitHub stars, issues, forks)
-
-**Definition of Done:**
-- ✅ Demo GIF loads in README (<5 MB)
-- ✅ Benchmark table complete and reproducible
-- ✅ At least 5 external beta testers confirm quickstart works
-- ✅ Announcement posts drafted (not published until v1 tagged)
-
----
-
-## v1.0 Launch Checklist
-
-Before publishing announcements:
-
-- [ ] All milestone 0–6 tasks complete
-- [ ] CI passing on master
-- [ ] Release v1.0.0 tagged with binaries
-- [ ] README honest and accurate (no overclaims)
-- [ ] Benchmark table vs llama.cpp published
-- [ ] Demo GIF/video working
-- [ ] At least 10 external users successfully ran inference
-- [ ] GitHub Pages site updated
-- [ ] Issue/PR templates in place
-- [ ] CONTRIBUTING.md reviewed
-- [ ] Security.md reviewed
-- [ ] License verified (MIT, all deps compatible)
-- [ ] No critical bugs open (severity: blocker)
-- [ ] Maintainer availability for 48 hours post-launch (respond to issues/questions)
-
-**Post-launch monitoring:**
-- Track GitHub stars, forks, issues (goal: 100 stars in first week)
-- Respond to issues within 24 hours
-- Monitor HN/Reddit discussion (address technical questions)
-- Document feedback for v1.1 roadmap
-
----
-
-## Post-Launch Roadmap (v1.1+)
-
-**After v1.0 is live and stable:**
-
-1. **Performance optimization**:
-   - Custom CUDA kernels (reduce cuBLAS overhead)
-   - Flash Attention implementation
-   - Speculative decoding (draft model + verification)
-2. **More models**:
-   - Llama 3, Mistral, Mixtral, DeepSeek
-   - Larger MoEs (60B+ on 16 GB VRAM)
-3. **Ternary quantization** (1.58-bit):
-   - Research implementation (papers: BitNet, TernaryBERT)
-   - Prototype on small model
-   - Measure quality vs INT4/INT8
-4. **Advanced features**:
-   - Multi-request batching
-   - Multi-GPU inference
-   - Tensor parallelism
-   - GGUF format support (import llama.cpp models)
-5. **Ecosystem**:
-   - NuGet packages (FractalInfer.Core, FractalInfer.Cuda)
-   - LangChain.NET integration
-   - Semantic Kernel plugin
-6. **Cloud deployment**:
-   - Docker images
-   - Kubernetes manifests
-   - Azure/AWS deployment guides
-
----
-
-## Risks & Mitigation
-
-| Risk | Impact | Mitigation |
-|------|--------|-----------|
-| .NET inference slower than llama.cpp | High | Manage expectations, focus on .NET ecosystem niche |
-| NVMe expert swapping too slow | High | Prototype early (Milestone 3), have fallback (CPU offload) |
-| CUDA kernel development complex | Medium | Start with cuBLAS, optimize later |
-| Small initial user base (.NET niche) | Medium | Target enterprise .NET shops, not consumer users |
-| Competition from LLamaSharp | Medium | Differentiate on MoE + NVMe, not general CPU inference |
-| Maintainer burnout (ADHD) | Medium | Break milestones into small tasks, celebrate wins, ask for contributors |
-
----
-
-## Contributor Guidelines
-
-(This section to be expanded in CONTRIBUTING.md)
-
-**Current priorities for external contributors:**
-1. Help test Milestone 0 fixes (verify build on your machine)
-2. Benchmark on different hardware (AMD GPUs, ARM CPUs)
-3. Improve documentation (typos, clarity, examples)
-4. Report bugs with reproducible steps
-5. Suggest models to prioritize
-
-**Not accepting PRs for:**
-- Speculative features not on roadmap
-- Rewrites of core inference (unless benchmarked faster)
-- Dependency changes without justification
-
----
-
-## Colourblind-Safe Visual Guidelines
-
-All charts, graphs, and status indicators must follow these rules:
-- ✅ **Use patterns + labels**, not color alone
-- ✅ **Acceptable palettes**: Blue/Orange, Blue/Yellow, Blue/Grey
-- ❌ **Never use**: Red/Green only (10% of males are red-green colourblind)
-- ✅ **Status indicators**: Use text labels ("Pass"/"Fail") + symbols (✓/✗)
-- ✅ **Benchmark charts**: Use line styles (solid/dashed) + markers (circle/square)
-
-**Example good benchmark chart:**
-```
-Fractal-BLT (●─●─●)  vs  llama.cpp (■---■---■)
-Prefill tok/s:  450 (●)  vs  520 (■)
-Decode tok/s:    42 (●)  vs   48 (■)
-```
-
----
-
-## Appendix: Research Notes
-
-### Why llama.cpp succeeded:
-- Single binary, easy deployment
-- Runs on consumer hardware (RPi, old GPUs, laptops)
-- Aggressive quantization (2–8 bit GGUF)
-- Became de facto standard (GGUF format adoption)
-- Reproducible, honest benchmarks
-
-### Why Ollama succeeded:
-- Zero-friction UX: `ollama pull`, `ollama run`
-- Docker-like mental model
-- Curated model registry
-- OpenAI-compatible API
-- Solved distribution, not inference (wrapper over llama.cpp)
-
-### Why llama2.c succeeded:
-- 700 lines of pure C, deliberately minimal
-- Educational: people learn by reading it
-- Proof that micro-LLMs work
-
-### .NET inference landscape:
-- LLamaSharp: Wraps llama.cpp (safest choice)
-- dotLLM: Pure C#, 0.66–0.88× llama.cpp decode, 2–5× slower prefill
-- TensorSharp: Shows promise on multi-GPU MoE, workload-specific
-- **No .NET engine has gone viral** (C/C++ dominates)
-
-### Fractal-BLT's niche:
-- .NET shops wanting private MoE inference
-- Blackwell-class GPUs (RTX 50-series) + NVMe
-- Not trying to replace llama.cpp on CPU
-- Target: air-gapped enterprise .NET deployments
-
----
-
-**Next Steps:** Complete Milestone 0 (repository hygiene) and Milestone 1 (merge PR #1).
-
-**Questions?** Open an issue: `https://github.com/Ctrl-Alt-Haze/Fractal-BLT/issues`
+Merge PR #1. Then do Milestone 2 before writing any GPU code that would be announced.
