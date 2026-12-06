@@ -1,0 +1,26 @@
+name: Bug
+description: A command, test, or page that does not do what it says
+title: "[bug] "
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce
+      description: Commands, commit, .NET SDK version, and the machine (CPU, GPU if any).
+      placeholder: |
+        dotnet --version
+        dotnet test Fractal-BLT.slnx -c Release
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true

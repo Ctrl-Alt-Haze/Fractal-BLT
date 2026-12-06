@@ -1,18 +1,29 @@
 ---
 layout: default
-title: Fractal-BLT Documentation
+title: Fractal-BLT
+permalink: /notes/
 ---
 
 # Fractal-BLT
 
-The working inference path is a float32 CPU Qwen2.5-0.5B-Instruct forward pass (`FractalInfer`). Older pages in this site describe MoE streaming, a hive of agents, and microsecond retrieval that the code does not do. Read [the README](https://github.com/Ctrl-Alt-Haze/Fractal-BLT/blob/master/README.md) and [Architecture](ARCHITECTURE.md) for the current split between real code and experimental stubs.
+A float32 CPU decoder for Qwen2.5-0.5B-Instruct, written in C# on .NET 10. The site home page is `index.html`.
 
-## What is actually in the tree
-1. **Qwen2 CPU runtime.** Safetensors in, BPE tokenization, RMSNorm, RoPE, grouped-query attention, SwiGLU, greedy or temperature sampling.
-2. **Parsers and P/Invoke.** Safetensors headers, unbuffered file opens, and CUDA Driver API declarations. They are not a full GPU model.
-3. **Experimental stubs.** The HTTP chat route, HNSW graph, 1.58-bit squasher, TMA router, hive orchestrator, and speculative draft are labeled as such. The chat route does not return model text.
+On 6 December 2026, one NativeAOT run on a 4-vCPU Intel Xeon (family 6, model 207, AVX-512, no GPU) matched Hugging Face float32 eager logits to 4.43458557e-5 and decoded at 18.3 tok/s (prefill 114.4 tok/s). Prompt: `The capital of France is`.
+
+GPU inference, NVMe expert paging, and quantisation are planned. They are not in this tree.
+
+```bash
+bash scripts/quickstart.sh
+```
+
+## In the tree
+
+1. **Qwen2 CPU runtime.** Safetensors in, BPE, RMSNorm, RoPE, grouped-query attention, SwiGLU, greedy or temperature sampling.
+2. **Parsers and P/Invoke.** Safetensors headers, unbuffered opens, CUDA Driver API declarations. Not a GPU model.
+3. **Stubs.** HTTP chat (501), HNSW without edges, the threshold packer, the byte-copy router, the scripted hive and draft decoder.
 
 ## Guides
-- [Getting Started](getting_started.md)
-- [SDK Reference](sdk_reference.md)
-- [Agentic Configuration](agents.md)
+
+- [Getting Started](GETTING_STARTED.md)
+- [Architecture](ARCHITECTURE.md)
+- [Agentic Configuration](agents.md) is a design sketch, not a running system.

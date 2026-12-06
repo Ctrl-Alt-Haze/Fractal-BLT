@@ -1,6 +1,27 @@
 # Fractal-BLT
 
-Local inference experiments in C# on .NET 10, with a NativeAOT publish path. The repository used to describe a finished disk-native MoE runtime. That description was ahead of the code. This file matches what the tree does today.
+**A float32 CPU decoder for Qwen2.5-0.5B-Instruct, written in C# on .NET 10.**
+
+Measured once on 6 December 2026. Machine: 4 vCPUs, Intel Xeon family 6 model 207, AVX-512, no GPU. Prompt: `The capital of France is`. Weights already in memory. NativeAOT used the build CPU (`simd=avx512`).
+
+| Measurement | Result |
+| --- | --- |
+| Max absolute logit difference vs Hugging Face float32 eager | 4.43458557e-5 at vocab index 82956 |
+| Greedy tokens matched | 32 of 32. The text starts "Paris. It is the largest city in Europe" |
+| Prefill | 128 tokens in 1.119 s, **114.4 tok/s** |
+| Decode | 32 single-token forwards in 1.744 s, **18.3 tok/s** |
+
+The JIT build on the same command was 106.4 tok/s prefill and 18.8 tok/s decode. This is one run of a 0.5B dense model in float32. It is a CPU number. GPU inference and mixture-of-experts paging are still planned.
+
+## Quickstart
+
+Install the .NET 10 SDK, clone the repo, and run:
+
+```bash
+bash scripts/quickstart.sh
+```
+
+That downloads Qwen2.5-0.5B-Instruct (about 1 GB) into `models/` and prints 32 greedy tokens. The weights stay out of git.
 
 ## What works
 
@@ -25,13 +46,13 @@ dotnet run --project FractalInfer.Cli -c Release -- generate \
 
 `--raw` skips the Qwen2.5-Instruct chat template. `--temperature 0` is greedy. A positive temperature samples with `--seed`. Weights are not in git.
 
-`tools/dump_hf_reference.py` (test-only, Python + transformers) dumps float32 eager logits. `FractalInfer.Tests` checks the max absolute logit error against that dump and checks that greedy decoding matches for 32 tokens. The measured error is in the pull request description, not claimed here as a benchmark of a GPU.
+`tools/dump_hf_reference.py` (test-only, Python + transformers) dumps float32 eager logits. `FractalInfer.Tests` checks the max absolute logit error against that dump and checks that greedy decoding matches for 32 tokens. The figure in the table above is that check. It is not a GPU benchmark.
 
 ```bash
 dotnet test FractalInfer.Tests -c Release
 ```
 
-Set `FRACTAL_MODEL_DIR` if the checkpoint is not in `models/Qwen2.5-0.5B-Instruct`. The Hugging Face parity test runs when `model.safetensors` is present. `FRACTAL_REQUIRE_HF_PARITY=1` makes a missing checkpoint a failure. On the 4-vCPU machine used to land this, that test reported a max absolute logit difference of `4.43e-5` and 32 matching greedy tokens. Re-run it after any math change. GPU tests in `FractalStreamer.Tests` catch a missing CUDA driver and return without failing.
+Set `FRACTAL_MODEL_DIR` if the checkpoint is not in `models/Qwen2.5-0.5B-Instruct`. The Hugging Face parity test runs when `model.safetensors` is present, and is reported as **skipped** when it is not. `FRACTAL_REQUIRE_HF_PARITY=1` makes a missing checkpoint a failure. Re-run the parity test after any math change. CUDA tests in `FractalStreamer.Tests` are skipped when no driver is loaded.
 
 Bench the CPU path after a one-token warmup (weights already loaded):
 
@@ -82,7 +103,16 @@ No latency, bandwidth, or memory-footprint number in older docs was measured for
 
 ## CI
 
-`.github/workflows/ci.yml` restores, builds, tests, and publishes NativeAOT. The Linux job downloads Qwen2.5-0.5B-Instruct, installs PyTorch CPU and transformers for the reference script, and requires the parity test. The Windows job downloads the tokenizer only, runs the unit tests, and publishes `win-x64`.
+GitHub Actions is **not running**. `.github/workflows/ci.yml` would restore, build, require the parity test on Linux, and publish NativeAOT for `linux-x64` (`x86-64-v3`) and `win-x64`, but the GitHub account is locked for billing and the jobs never start. There is no status badge. A badge would look like a result that does not exist.
+
+Run the checks on your machine:
+
+```bash
+dotnet build Fractal-BLT.slnx -c Release
+bash scripts/download-qwen25-0.5b.sh models/Qwen2.5-0.5B-Instruct
+FRACTAL_MODEL_DIR="$PWD/models/Qwen2.5-0.5B-Instruct" FRACTAL_REQUIRE_HF_PARITY=1 \
+  dotnet test Fractal-BLT.slnx -c Release
+```
 
 ## License
 

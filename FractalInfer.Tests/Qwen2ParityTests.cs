@@ -9,7 +9,7 @@ public class Qwen2ParityTests
     private const string Prompt = "The capital of France is";
     private const int NewTokens = 32;
 
-    [Fact]
+    [RequiresModelWeightsFact]
     public void PrefillLogits_And_Greedy32_MatchHuggingFaceFloat32()
     {
         string? dir = TokenizerTests.ModelDirectory();
@@ -19,8 +19,7 @@ public class Qwen2ParityTests
         {
             if (required)
                 throw new FileNotFoundException("FRACTAL_REQUIRE_HF_PARITY=1 but model.safetensors is missing. Run scripts/download-qwen25-0.5b.sh.");
-            Console.WriteLine("SKIP HF parity: model.safetensors not downloaded.");
-            return;
+            throw new InvalidOperationException("model.safetensors is missing and the test was not skipped.");
         }
 
         string referenceDir = Environment.GetEnvironmentVariable("FRACTAL_REFERENCE_DIR")

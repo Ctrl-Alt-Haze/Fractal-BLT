@@ -22,7 +22,7 @@ public class TokenizerTests
         return null;
     }
 
-    [Fact]
+    [RequiresTokenizerFact]
     public void Encode_MatchesHuggingFaceGoldens()
     {
         string? dir = ModelDirectory();
@@ -30,8 +30,7 @@ public class TokenizerTests
         {
             if (Environment.GetEnvironmentVariable("CI") == "true")
                 throw new FileNotFoundException("CI requires models/Qwen2.5-0.5B-Instruct/tokenizer.json. Run scripts/download-qwen25-0.5b.sh.");
-            Console.WriteLine("SKIP tokenizer: tokenizer.json not downloaded.");
-            return;
+            throw new InvalidOperationException("tokenizer.json is missing and the test was not skipped.");
         }
 
         var tokenizer = BpeTokenizer.Load(Path.Combine(dir, "tokenizer.json"));

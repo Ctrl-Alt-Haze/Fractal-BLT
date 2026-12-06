@@ -75,20 +75,12 @@ DONE:
 }
 ";
 
-    [Fact]
+    [RequiresCudaFact]
     public void FullPipeline_WithHardwareCudaExecution()
     {
-        // 0. Safety Check for CUDA Driver presence
-        try 
-        {
-            CudaNative.Init(0);
-            CudaNative.DeviceGet(out int testDevice, 0);
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine("CUDA driver not available or initialization failed: " + ex.Message);
-            return;
-        }
+        CudaNative.Init(0);
+        CudaNative.DeviceGet(out int testDevice, 0);
+        _ = testDevice;
 
         // 1. Data Preparation
         string sourceCode = @"

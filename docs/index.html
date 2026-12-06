@@ -1,233 +1,149 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>FRACTAL-BLT // Zero-Allocation .NET 10 MoE Runtime</title>
-    <link rel="stylesheet" href="style.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fractal-BLT — a .NET 10 CPU decoder for Qwen2.5-0.5B</title>
+  <meta name="description" content="Float32 CPU inference for Qwen2.5-0.5B-Instruct in C# on .NET 10. Logits match Hugging Face to 4.43e-5. GPU and NVMe expert paging are planned.">
+  <link rel="stylesheet" href="site.css">
 </head>
 <body>
-    <nav>
-        <a href="#home">TERMINAL</a>
-        <a href="#architecture">ARCHITECTURE</a>
-        <a href="#benchmarks">BENCHMARKS</a>
-        <a href="#api">API EXPLORER</a>
-        <a href="https://soundcloud.com/ctrl_alt_haze" target="_blank" style="color: #FF5500;">SOUNDCLOUD</a>
-        <a href="https://saddlebrown-snake-437866.hostingersite.com/opure/index.html" target="_blank" style="color: var(--neon-cyan);">OPURE_OZTAE</a>
-        <a href="https://www.paypal.com/paypalme/CDyer1986" target="_blank" style="color: var(--neon-magenta); font-weight: bold;">💖 DONATE</a>
-    </nav>
-
-    <header>
-        <div class="glitch-wrapper">
-            <h1>FRACTAL<span>-BLT</span></h1>
-            <h1 class="glitch" aria-hidden="true">FRACTAL<span>-BLT</span></h1>
-            <div class="subtitle">.NET 10 NativeAOT // NVMe-to-GPU Bare-Metal Runtime</div>
-        </div>
-        <div>
-            <span class="pulse" style="color: var(--neon-green); font-weight: bold; letter-spacing: 2px;">[ SYS.STATUS: NOMINAL ]</span>
-        </div>
+  <div class="wrap">
+    <header class="top">
+      <div class="mark">FRACTAL<span>-BLT</span></div>
+      <nav>
+        <a href="#quickstart">Quickstart</a>
+        <a href="#status">Status</a>
+        <a href="#numbers">Numbers</a>
+        <a href="https://github.com/Ctrl-Alt-Haze/Fractal-BLT">GitHub</a>
+      </nav>
     </header>
 
-    <div class="container">
-        
-        <!-- ============================== -->
-        <!-- VIEW 1: HOME / TERMINAL        -->
-        <!-- ============================== -->
-        <section id="view-home" class="view-section">
-            <!-- Interactive Terminal Panel -->
-            <div class="panel terminal">
-                <div class="terminal-header">
-                    <span>CLI SIMULATOR // fractal-core.exe</span>
-                    <span>ARCH: x64-native // THREADS: 1 // GPU: RTX 5070 Ti</span>
-                </div>
-                <div class="terminal-body" id="term-output">
-                    <span style="color: var(--text-main)">FRACTAL-SERVE v2.0.0 [Sovereign Apex Release]</span><br>
-                    <span style="color: var(--text-main)">[1.58-Bit Squasher] GPUDirect ready model: Qwen2.5-1.5B-1.58b.safetensors</span><br>
-                    <span style="color: var(--text-main)">[GPUDirect Router] NVMe-to-VRAM Blast complete. 116 MB transferred in 34 ms.</span><br>
-                    <span style="color: var(--text-main)">[LlamaTransformer] Forward pass initialized. Zero GC Allocations.</span><br>
-                    <span style="color: var(--text-main)">[SwarmBus] Awaiting directive on http://localhost:5000/v1/chat/completions</span><br>
-                    <br>>
-                </div>
-                <div class="terminal-input-line">
-                    <span>root@fractal:~#</span>
-                    <input type="text" class="terminal-input" id="term-input" placeholder="Enter command (bench, route, python, help)..." autocomplete="off" autofocus>
-                </div>
-            </div>
+    <p class="chips" aria-label="Project status">
+      <span class="chip">
+        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+          <rect x="1" y="1" width="16" height="16" rx="4" fill="#e5eef6" stroke="#1f4e79"/>
+          <path d="M4.5 9.2 7.4 12.1 13.5 6" fill="none" stroke="#1f4e79" stroke-width="1.8"/>
+        </svg>
+        Works · CPU decoder
+      </span>
+      <span class="chip">
+        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+          <rect x="1.5" y="1.5" width="15" height="15" rx="4" fill="#f8ecdf" stroke="#9a4e12" stroke-dasharray="3 2"/>
+        </svg>
+        Planned · GPU and NVMe paging
+      </span>
+      <span class="chip">.NET 10 · Apache-2.0</span>
+    </p>
 
-            <!-- Telemetry Metrics Panel -->
-            <div class="panel">
-                <h2>REAL-TIME TELEMETRY <span style="font-size: 0.6rem; color: var(--neon-magenta);">[ ILLUSTRATIVE TARGET ]</span></h2>
-                <table>
-                    <tr><th>Component</th><th>Status / Metric</th></tr>
-                    <tr><td>Garbage Collector</td><td><span style="color: var(--text-main);">DORMANT</span></td></tr>
-                    <tr><td>Llama Transformer</td><td><span class="pulse">0 BYTES ALLOCATED</span></td></tr>
-                    <tr><td>Memory Footprint</td><td>10.06 MB (STATIC)</td></tr>
-                    <tr><td>Model Squasher</td><td>988 MB -> 116 MB (1.58-bit)</td></tr>
-                    <tr><td>PCIe DMA Transfer</td><td>116 MB / 34 ms</td></tr>
-                    <tr><td>Execution Path</td><td>SwiGLU / NativeAOT</td></tr>
-                </table>
-            </div>
+    <h1>A float32 Qwen2.5 decoder you can read, in C#.</h1>
+    <p class="lede">
+      Fractal-BLT runs <strong>Qwen2.5-0.5B-Instruct</strong> on the CPU with .NET 10 NativeAOT.
+      The same prompt matches Hugging Face eager float32 logits, and the speed below was measured on one 4-vCPU machine.
+      A GPU forward pass, NVMe expert paging, and quantisation are the plan, and they are not in the tree yet.
+    </p>
 
-            <!-- Zero-Allocation Inference Showcase Panel -->
-            <div class="panel" style="padding: 15px;">
-                <h2 style="margin-bottom: 10px; padding-bottom: 5px;">ZERO-ALLOCATION INFERENCE SHOWCASE</h2>
-                <div style="text-align: center;">
-                    <div style="width: 100%; height: 280px; border: 1px solid var(--neon-cyan); border-radius: 4px; overflow: hidden; position: relative; background: #000;">
-                        <video style="width: 100%; height: 100%; display: block; object-fit: cover; object-position: top;" controls autoplay loop muted>
-                            <source src="assets/inference-demo.mp4" type="video/mp4">
-                            Your browser does not support the video tag.
-                        </video>
-                    </div>
-                    <div style="color: var(--text-main); font-size: 0.8rem; margin-top: 10px;">
-                        <em>Live SSE Telemetry captured via Windows Terminal and <code>Run-Demo.ps1</code>.</em>
-                    </div>
-                </div>
-            </div>
+    <section class="stats" id="numbers" aria-label="Measured results">
+      <article class="stat">
+        <div class="k">4.43e-5</div>
+        <div class="l">Max abs logit difference vs Hugging Face float32 eager. 32 of 32 greedy tokens matched.</div>
+      </article>
+      <article class="stat">
+        <div class="k">18.3<span style="font-size:16px"> tok/s</span></div>
+        <div class="l">NativeAOT decode. 32 single-token forwards in 1.744 s.</div>
+      </article>
+      <article class="stat">
+        <div class="k">114<span style="font-size:16px"> tok/s</span></div>
+        <div class="l">NativeAOT prefill. 128 tokens in 1.119 s.</div>
+      </article>
+    </section>
+    <p class="fine">
+      One run, 6 December 2026. Intel Xeon family 6 model 207, 4 vCPUs, AVX-512, no GPU.
+      Prompt <code>The capital of France is</code>. Weights already loaded. Publish flag <code>IlcInstructionSet=native</code>, reported <code>simd=avx512</code>.
+      The text begins “Paris. It is the largest city in Europe”.
+      JIT on the same command: 106.4 tok/s prefill, 18.8 tok/s decode.
+    </p>
 
-            <!-- The Python Dunk Panel -->
-            <div class="panel python-dunk">
-                <h2>FRACTAL-BLT vs. PYTHON/PYTORCH</h2>
-                <div class="comparison">
-                    <div>
-                        <div style="font-size: 0.8rem; margin-bottom: 5px; color: var(--text-main);">STARTUP MEMORY OVERHEAD</div>
-                        <div class="vs-bar"><div class="vs-fill python"></div><span class="vs-label">PyTorch: ~2.4 GB</span></div>
-                        <div class="vs-bar" style="margin-top: 5px; background: transparent; border: 1px solid var(--neon-cyan);"><div class="vs-fill blt" style="height: 100%;"></div><span class="vs-label" style="color: var(--neon-cyan);">Fractal-BLT: 10.06 MB</span></div>
-                    </div>
-                    <div>
-                        <div style="font-size: 0.8rem; margin-bottom: 5px; color: var(--text-main);">GIL / THREADING</div>
-                        <div style="color: var(--neon-magenta); font-size: 0.85rem; font-weight: bold;">[!] PYTHON GIL BLOCKED</div>
-                        <div style="color: var(--neon-cyan); font-size: 0.85rem; font-weight: bold;">[✓] FRACTAL: LOCK-FREE / TRUE CONCURRENCY</div>
-                    </div>
-                    <div class="error-log">
-                        Traceback (most recent call last):<br>
-                        &nbsp;&nbsp;File "train.py", line 42, in &lt;module&gt;<br>
-                        RuntimeError: CUDA out of memory. Tried to allocate 1.24 GiB. Python interpreter overhead detected.
-                    </div>
-                </div>
-            </div>
-        </section>
+    <h2 id="quickstart">One command</h2>
+    <p>Install the .NET 10 SDK, clone the repository, then:</p>
+    <pre><code>bash scripts/quickstart.sh</code></pre>
+    <p class="fine">The script downloads Qwen2.5-0.5B-Instruct (about 1 GB) and prints 32 greedy tokens. No GPU, no Python, for the run itself. The parity test, which checks the logits, does use Python.</p>
 
-        <!-- ============================== -->
-        <!-- VIEW 2: ARCHITECTURE           -->
-        <!-- ============================== -->
-        <section id="view-architecture" class="view-section">
-            <div class="panel">
-                <h2>PIPELINE ARCHITECTURE (INTERACTIVE)</h2>
-                <p style="color: var(--text-main);">Click on a component in the data path to inspect its implementation details.</p>
-                
-                <div class="arch-flow">
-                    <div class="arch-node" data-target="nvme">NVMe Drive</div>
-                    <div class="arch-arrow">→</div>
-                    <div class="arch-node" data-target="blt">BLT Encoder</div>
-                    <div class="arch-arrow">→</div>
-                    <div class="arch-node" data-target="gnn">GNN Router</div>
-                    <div class="arch-arrow">→</div>
-                    <div class="arch-node" data-target="dma">PCIe DMA</div>
-                    <div class="arch-arrow">→</div>
-                    <div class="arch-node" data-target="ptx">RTX GPU</div>
-                </div>
-
-                <div id="arch-details-content" class="arch-details">
-                    <h3 style="color: var(--text-main);">Select a module above.</h3>
-                    <p style="color: var(--text-main);">Information will appear here.</p>
-                </div>
-            </div>
-
-            <div class="panel">
-                <h2>ARCHITECTURE Q&A</h2>
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px;">
-                    <div class="qa-item">
-                        <div class="qa-q">HOW FAST IS THE GPUDIRECT DMA PIPELINE?</div>
-                        <div class="qa-a">The built-in ModelHarvester natively bit-packs gigabyte Safetensors (e.g., 988 MB FP16 models) into custom 1.58-bit ternary formats. Our tests routinely blast 116 MB of quantized Safetensors directly from NVMe to VRAM in precisely 34 milliseconds, completely bypassing the CPU host memory bounce.</div>
-                    </div>
-                    <div class="qa-item">
-                        <div class="qa-q">IS THIS A REAL LLAMA TRANSFORMER?</div>
-                        <div class="qa-a">Yes. Phase 18 introduced a complete, zero-allocation C# NativeAOT implementation of the Llama block. It supports Rotary Positional Embeddings (RoPE), RMSNorm, Multi-Head Self-Attention, and SwiGLU MLP pathways, mapping input bytes deterministically to PTX CUDA kernels without triggering the Garbage Collector.</div>
-                    </div>
-                </div>
-            </div>
-        </section>
-
-        <!-- ============================== -->
-        <!-- VIEW 3: BENCHMARKS             -->
-        <!-- ============================== -->
-        <section id="view-benchmarks" class="view-section">
-            <div class="panel">
-                <h2>PATCHING THROUGHPUT (MB/s)</h2>
-                <button id="btn-run-bench" class="btn">RUN BENCHMARK</button>
-                <div class="chart-container">
-                    <div class="chart-bar-wrapper">
-                        <div id="bar-py" class="chart-bar py" style="height: 0%;">
-                            <div id="val-py" class="chart-val">0 MB/s</div>
-                        </div>
-                        <div class="chart-label">Python (BPE)</div>
-                    </div>
-                    <div class="chart-bar-wrapper">
-                        <div id="bar-blt" class="chart-bar blt" style="height: 0%;">
-                            <div id="val-blt" class="chart-val">0 MB/s</div>
-                        </div>
-                        <div class="chart-label">Fractal-BLT (Entropy)</div>
-                    </div>
-                </div>
-            </div>
-            
-            <div class="panel">
-                <h2>SYSTEM PROFILES</h2>
-                <table>
-                    <tr><th>Metric</th><th>Fractal-BLT</th><th>PyTorch Baseline</th></tr>
-                    <tr><td>Startup Memory</td><td>10.06 MB</td><td>2.4 GB+</td></tr>
-                    <tr><td>JIT Time</td><td>~20ms (NativeAOT)</td><td>Seconds (PT2 compile)</td></tr>
-                    <tr><td>Thread Concurrency</td><td>Lock-Free</td><td>GIL Blocked</td></tr>
-                    <tr><td>Routing Strategy</td><td>1-Hop Stackalloc GCN</td><td>VRAM-bound MLP</td></tr>
-                    <tr><td>Binary Size</td><td>Self-Contained (4 MB)</td><td>Massive Wheel (GBs)</td></tr>
-                </table>
-            </div>
-        </section>
-
-        <!-- ============================== -->
-        <!-- VIEW 4: API EXPLORER           -->
-        <!-- ============================== -->
-        <section id="view-api" class="view-section">
-            <div class="panel">
-                <h2>OPENAI-COMPATIBLE SSE ENDPOINT</h2>
-                <p style="color:var(--text-main); margin-bottom:15px;">Simulate a streaming response from the <code>/v1/chat/completions</code> endpoint.</p>
-                
-                <div style="margin-bottom: 20px; display: flex; gap: 15px;">
-                    <a href="viewer.html?file=API_REFERENCE.md" class="btn" style="text-decoration:none;">📄 FULL API REF</a>
-                    <a href="viewer.html?file=GETTING_STARTED.md" class="btn" style="text-decoration:none;">🚀 GETTING STARTED</a>
-                    <a href="viewer.html?file=CODE_EXAMPLES.md" class="btn" style="text-decoration:none;">💻 CODE EXAMPLES</a>
-                </div>
-
-                <button id="btn-api" class="btn">POST /v1/chat/completions</button>
-                <br><br>
-                <div id="api-output" class="api-box">
-// Waiting for request...
-                </div>
-            </div>
-            <div class="panel">
-                <h2>CURL REQUEST</h2>
-                <div class="api-box" style="min-height: 100px; color: var(--neon-cyan);">
-curl -N -X POST http://localhost:5000/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "fractal-moe-64x",
-    "messages": [
-      {"role": "user", "content": "Compute"}
-    ],
-    "stream": true
-  }'
-                </div>
-            </div>
-        </section>
-
+    <h2 id="status">What is real</h2>
+    <div class="grid">
+      <section class="card works">
+        <h3>
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8.2 6 11.6 13.5 4" fill="none" stroke="#1f4e79" stroke-width="1.8"/></svg>
+          Works
+        </h3>
+        <ul>
+          <li>Float32 Qwen2 decoder: embedding, RMSNorm, NeoX RoPE, grouped-query attention, KV cache, SwiGLU, tied LM head.</li>
+          <li>BPE tokenizer and a safetensors loader (BF16, FP16, FP32 widened to float32).</li>
+          <li><code>fractal-infer generate</code> and <code>fractal-infer bench</code>.</li>
+          <li>NativeAOT publish for the CLI.</li>
+        </ul>
+      </section>
+      <section class="card planned">
+        <h3>
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="none" stroke="#9a4e12" stroke-dasharray="3 2"/></svg>
+          Planned
+        </h3>
+        <ul>
+          <li>The same math on the CUDA driver API, aimed at an RTX 5070 Ti (16 GB).</li>
+          <li>NVMe paging of mixture-of-experts weights that do not fit in that GPU.</li>
+          <li>A real quantised format, checked against this float32 run. The checked-in “1.58-bit” packer is a stub and deletes its input.</li>
+          <li>An HTTP <code>/v1/chat/completions</code> route that returns model tokens. Today it returns 501.</li>
+        </ul>
+      </section>
     </div>
 
-    <footer>
-        FRACTAL-BLT // ENGINEERED FOR ZERO-LATENCY SYSTEMS // APACHE 2.0 LICENSE<br>
-        MUSIC & ENTERPRISE SECURITY BY <a href="https://saddlebrown-snake-437866.hostingersite.com/" target="_blank" style="color: var(--neon-cyan); text-decoration: none;">CTRL_ALT_HAZE</a><br>
-        <span style="font-size: 0.8em; color: var(--text-main);">OPURE OZTAE Sovereign Agent Enclave is available for commercial licensing.</span>
-    </footer>
+    <h2>Pieces in the repository</h2>
+    <table>
+      <thead>
+        <tr><th>Label</th><th>Piece</th><th>What it does today</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="tag works">WORKS</span></td>
+          <td><code>FractalInfer</code></td>
+          <td>The Qwen2.5-0.5B float32 CPU path.</td>
+        </tr>
+        <tr>
+          <td><span class="tag works">WORKS</span></td>
+          <td>Safetensors header, unbuffered open, CUDA P/Invoke</td>
+          <td>File offsets and driver declarations. Not a model runner.</td>
+        </tr>
+        <tr>
+          <td><span class="tag stub">STUB</span></td>
+          <td><code>LlamaTransformer</code></td>
+          <td>RMSNorm runs. Attention and the MLP are empty.</td>
+        </tr>
+        <tr>
+          <td><span class="tag stub">STUB</span></td>
+          <td><code>FractalServe</code> chat</td>
+          <td>HTTP 501. An env flag restores a labeled fixed word list.</td>
+        </tr>
+        <tr>
+          <td><span class="tag stub">STUB</span></td>
+          <td>HNSW, harvester, swap router, hive, speculative draft</td>
+          <td>Cosine SIMD is real. Edges, ternary scales, expert paging, and the swarm are not.</td>
+        </tr>
+      </tbody>
+    </table>
+    <p class="fine">Labels carry the meaning. Blue, orange, and grey are extra. A dashed border marks planned work. A dotted tag marks a stub.</p>
 
-    <script src="app.js"></script>
+    <h2>Older releases</h2>
+    <p>
+      Tags <code>v1.0.0</code>, <code>v1.1.0</code>, and <code>v2.0.0</code> shipped a stub server and described a finished NVMe-to-GPU runtime.
+      Use <code>master</code> and <code>scripts/quickstart.sh</code>. The zip files that used to sit in the repository are those old builds.
+    </p>
+
+    <footer>
+      <a href="https://github.com/Ctrl-Alt-Haze/Fractal-BLT">Ctrl-Alt-Haze/Fractal-BLT</a>
+      · Apache-2.0
+      · <a href="ARCHITECTURE.md">Architecture</a>
+      · <a href="GETTING_STARTED.md">Getting started</a>
+    </footer>
+  </div>
 </body>
 </html>
