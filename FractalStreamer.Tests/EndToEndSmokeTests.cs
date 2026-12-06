@@ -34,53 +34,51 @@ public class EndToEndSmokeTests : IDisposable
     }
 
     [Fact]
-    public async Task AsyncPipelineCoordinator_CpuPath_RunsSuccessfully()
+    public async Task AsyncPipelineCoordinator_CpuPath_CopiesFileBytesIntoHostBlocks()
     {
-        long[] offsets = { _pageSize, _pageSize + 42 }; 
+        long[] offsets = { _pageSize, _pageSize + 42 };
         long[] sizes = { 100, 100 };
-        
+
         using var stagingBuffer = new MoEStagingBuffer(ringSize: 2, blockCapacity: _pageSize, useCuda: false);
         using var streamer = new TensorReader();
         using var coordinator = new AsyncPipelineCoordinator(stagingBuffer, streamer, channelCapacity: 2, useCuda: false);
-        
+
         await coordinator.RunAsync(_tempFilePath, offsets, sizes);
-        Assert.True(true);
+        AssertStagingBytesMatchFile(stagingBuffer, offsets, sizes);
     }
 
-    [Fact]
-    public async Task AsyncPipelineCoordinator_GpuPath_RunsSuccessfully()
+    [RequiresCudaFact]
+    public async Task AsyncPipelineCoordinator_GpuPath_CopiesFileBytesIntoHostBlocks()
     {
-        IntPtr ctx = IntPtr.Zero;
-        try
-        {
-            CudaNative.cuInit(0);
-            CudaNative.cuDeviceGet(out int device, 0);
-            CudaNative.cuCtxCreate(out ctx, 0, device);
-        }
-        catch (Exception)
-        {
-            Console.WriteLine("CUDA device not found. Skipping GPU test.");
-            return;
-        }
+        long[] offsets = { _pageSize, _pageSize + 42 };
+        long[] sizes = { 100, 100 };
 
-        try
+        using var stagingBuffer = new MoEStagingBuffer(ringSize: 2, blockCapacity: _pageSize, useCuda: true);
+        using var streamer = new TensorReader();
+        using var coordinator = new AsyncPipelineCoordinator(stagingBuffer, streamer, channelCapacity: 2, useCuda: true);
+
+        await coordinator.RunAsync(_tempFilePath, offsets, sizes);
+        AssertStagingBytesMatchFile(stagingBuffer, offsets, sizes);
+    }
+
+    private void AssertStagingBytesMatchFile(MoEStagingBuffer staging, long[] offsets, long[] sizes)
+    {
+        byte[] file = File.ReadAllBytes(_tempFilePath);
+        Assert.Equal(offsets.Length, staging.Blocks.Length);
+        for (int i = 0; i < offsets.Length; i++)
         {
-            long[] offsets = { _pageSize, _pageSize + 42 }; 
-            long[] sizes = { 100, 100 };
-            
-            using var stagingBuffer = new MoEStagingBuffer(ringSize: 2, blockCapacity: _pageSize, useCuda: true);
-            using var streamer = new TensorReader();
-            using var coordinator = new AsyncPipelineCoordinator(stagingBuffer, streamer, channelCapacity: 2, useCuda: true);
-            
-            await coordinator.RunAsync(_tempFilePath, offsets, sizes);
-            Assert.True(true);
-        }
-        finally
-        {
-            if (ctx != IntPtr.Zero)
+            MoEBlock block = staging.Blocks[i];
+            Assert.Equal(BlockState.Empty, block.State);
+            Assert.Equal(sizes[i], block.ValidBytes);
+            int count = (int)sizes[i];
+            int start = (int)offsets[i];
+            byte[] actual = new byte[count];
+            unsafe
             {
-                CudaNative.cuCtxDestroy(ctx);
+                new ReadOnlySpan<byte>(block.HostPtr, count).CopyTo(actual);
             }
+            for (int b = 0; b < count; b++)
+                Assert.Equal(file[start + b], actual[b]);
         }
     }
 }

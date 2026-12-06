@@ -47,3 +47,9 @@ dummy_expert.safetensors
 
 # Downloaded Qwen weights and tokenizer (scripts/download-qwen25-0.5b.sh)
 /models/
+
+# Publish output and release archives. Put binaries on GitHub Releases, not in git.
+*.zip
+*.nupkg
+*.snupkg
+**/publish/

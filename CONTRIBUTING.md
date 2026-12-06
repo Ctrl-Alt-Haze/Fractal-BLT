@@ -1,23 +1,38 @@
-# Contributing to Fractal-BLT
+# Contributing
 
-Thank you for your interest in contributing to Fractal-BLT! This project is maintained by systems engineers who are obsessive about zero-allocation constraints, latency, and bare-metal performance.
+Fractal-BLT is a .NET 10 CPU decoder for Qwen2.5-0.5B-Instruct, plus experimental code that does not run a model. Read the README before adding a feature.
 
-## The Core Philosophy
-1. **Zero Allocations on the Hot Path**: Pull requests that introduce `new` keyword allocations, boxing, or LINQ into `FractalCore` or `FractalBridge` will be rejected outright. Use `stackalloc`, `ReadOnlySpan<T>`, and unmanaged memory.
-2. **NativeAOT Compatibility**: All code must compile cleanly ahead-of-time. No dynamic assembly loading, no JIT Emit, no `dynamic` keyword.
-3. **Hardware Agnosticism (Within Reason)**: Our PTX kernels target NVIDIA hardware, but the memory architecture should remain clean enough to support ROCm or DirectML in the future.
+## Setup
 
-## Development Setup
-- Install the **.NET 10.0 SDK**.
-- Ensure the `NativeAOT` workload is installed.
-- Install the **NVIDIA CUDA Toolkit v12+**.
+1. Install the .NET 10 SDK.
+2. Clone the repo.
+3. Run the tests:
 
-Run the integration tests before submitting:
 ```bash
-dotnet test --verbosity normal
+dotnet test Fractal-BLT.slnx -c Release
 ```
 
-## Submitting a Pull Request
-1. Open an Issue first if you intend to make a major architectural change.
-2. Ensure your branch is rebased on `master`.
-3. Provide benchmark data. If your PR modifies the pipeline, you must prove that patchification throughput (MB/s) and memory footprint (10.06 MB) have not degraded.
+Without `model.safetensors`, the Hugging Face parity test is skipped. To run it:
+
+```bash
+bash scripts/download-qwen25-0.5b.sh models/Qwen2.5-0.5B-Instruct
+FRACTAL_MODEL_DIR="$PWD/models/Qwen2.5-0.5B-Instruct" FRACTAL_REQUIRE_HF_PARITY=1 \
+  dotnet test FractalInfer.Tests -c Release
+```
+
+A GPU is not required. CUDA tests skip when no driver is present.
+
+GitHub Actions does not run. The account is billing-locked. Paste your local build and test output on the pull request.
+
+## Pull requests
+
+1. Branch from `master`.
+2. Keep the README and the Pages site aligned with the code. A number needs the hardware, the command, and the date.
+3. Do not commit `*.zip`, `bin/`, `obj/`, or model weights.
+4. UI status uses a word or an icon. Colour alone is not the signal (the maintainer is colourblind).
+
+## What helps right now
+
+- Re-run `scripts/quickstart.sh` and `fractal-infer bench` on another CPU and paste the lines.
+- A GPU forward pass for this same Qwen2.5-0.5B model, with logits compared to the CPU run.
+- Doc fixes that remove a claim the code does not back.

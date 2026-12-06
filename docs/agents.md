@@ -5,6 +5,8 @@ title: Agentic Configuration
 
 # 🧠 Agentic Configuration
 
+> Design sketch only. `HiveMindOrchestrator` does not run these agents, and the 2.4µs figure was never measured on a built graph. The working program is the CPU CLI in the README.
+
 Fractal-BLT acts as a localized Hive-Mind. It relies on 4 distinct agents orchestrated by the `HiveMindOrchestrator`.
 
 ## 1. The Router
