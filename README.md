@@ -104,7 +104,7 @@ No latency, bandwidth, or memory-footprint number in older docs was measured for
 
 ## CI
 
-GitHub Actions is **not running**. `.github/workflows/ci.yml` would restore, build, require the parity test on Linux, and publish NativeAOT for `linux-x64` (`x86-64-v3`) and `win-x64`, but the GitHub account is locked for billing and the jobs never start. There is no status badge. A badge would look like a result that does not exist.
+On 7 December 2026 the workflow ran on pull request #4 (`1667b71`). The Linux job and the Windows job both succeeded: restore, build, tests, and NativeAOT publish for `linux-x64` (`x86-64-v3`) and `win-x64`. The Linux job requires the Hugging Face parity test. GPU tests stay skipped on these runners. There is no status badge. A badge on this page would describe `master`, and this result is the pull request.
 
 Run the checks on your machine:
 

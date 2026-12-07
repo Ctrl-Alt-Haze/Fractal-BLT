@@ -22,7 +22,7 @@ FRACTAL_MODEL_DIR="$PWD/models/Qwen2.5-0.5B-Instruct" FRACTAL_REQUIRE_HF_PARITY=
 
 A GPU is not required. CUDA tests skip when no driver is present. `FRACTAL_REQUIRE_GPU=1` makes a missing GPU a failure instead of a skip. Do not set that variable in CI.
 
-GitHub Actions does not run. The account is billing-locked. Paste your local build and test output on the pull request.
+GitHub Actions ran on 7 December 2026 for pull request #4. The Linux and Windows jobs succeeded. Still paste your local build and test output on the pull request.
 
 ## Pull requests
 
