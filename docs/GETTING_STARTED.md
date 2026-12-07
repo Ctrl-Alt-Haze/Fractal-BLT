@@ -5,7 +5,7 @@ title: Getting Started
 
 # Getting Started
 
-The path that generates text is `fractal-infer`, not the PowerShell bootstrapper. CPU is the default. `--backend gpu` needs a CUDA driver and toolkit. The Windows steps for that, and for a llama.cpp comparison, are [BENCHMARK.md](BENCHMARK.md). No GPU speed is published until that file is run on the target PC.
+The path that generates text is `fractal-infer`, not the PowerShell bootstrapper. CPU is the default. `--backend gpu` needs a CUDA driver and toolkit. The Windows steps for that, and for a llama.cpp comparison, are [BENCHMARK.md](BENCHMARK.md). Logits were checked on an RTX 5070 Ti on 7 December 2026. No GPU speed is published until that file's median harness is re-run on the card.
 
 ```bash
 bash scripts/download-qwen25-0.5b.sh models/Qwen2.5-0.5B-Instruct

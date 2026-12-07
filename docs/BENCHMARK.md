@@ -2,7 +2,9 @@
 
 This measures Fractal-BLT on the CPU and, if the GPU stack loads, on the GPU. It does not ship speeds. The results file from your machine is the measurement. Until you run it, every speed below is **pending**.
 
-Fixed run: prompt `The capital of France is`, no chat template, seed `1`, temperature `0` (greedy), 128 prefill tokens, 32 decode forwards after the first token, context 2048. TTFT is the prefill. Decode tok/s does not include that first token. Warmup (not timed) is one token, one decode step, and one full prefill, then the cache is reset.
+Fixed run: prompt `The capital of France is`, no chat template, seed `1`, temperature `0` (greedy), 128 prefill tokens, 32 decode forwards after the first token, context 2048. TTFT is the prefill. Decode tok/s does not include that first token. The 128-token prefill is that prompt repeated until the count is full. The greedy preview therefore repeats the prompt. That is the input, not a chat answer.
+
+Each measured pass is timed on its own, after a cache reset. The harness first primes one token and one decode step (that is when a CUDA graph is captured, if capture succeeds). It then discards `--warmup` full passes (default 2) and times `--runs` passes (default 5). The headline prompt tok/s, decode tok/s, and TTFT are the medians. The file also records min, max, and the samples. GPU clocks and the power state move between runs, so one sample is not a stable number. An even count averages the two middle values.
 
 | Backend | Prompt tok/s | Decode tok/s | TTFT | VRAM |
 | --- | --- | --- | --- | --- |
@@ -32,7 +34,9 @@ powershell -ExecutionPolicy Bypass -File scripts\download-qwen25-0.5b.ps1
 powershell -ExecutionPolicy Bypass -File scripts\bench.ps1
 ```
 
-9. Open `results\benchmark.md` (and `results\benchmark.json`). Those files are gitignored. CPU rows are from this PC. If the GPU row says skipped, the usual cause is an old window that cannot see `CUDA_PATH`. Close it, open a new one, and run step 8 again. If it says failed and mentions NVRTC or compute_120, the toolkit is older than 12.8.
+9. Open `results\benchmark.md` (and `results\benchmark.json`). Those files are gitignored. CPU rows are from this PC. The GPU headline cells are medians. If the GPU row says skipped, the usual cause is an old window that cannot see `CUDA_PATH`. Close it, open a new one, and run step 8 again. If it says it could not open `cuda_fp16.h`, set `CUDA_PATH` to the toolkit root (the folder that contains `include\cuda_fp16.h`) and open a new window. That message is a missing header, not an old toolkit. If it says NVRTC does not know `compute_120`, the toolkit is older than 12.8.
+
+A run on 7 December 2026 used driver 621.40, CUDA Toolkit 13.0, and .NET 10.0.401. After the `_v2` driver entry points and the include path, all 18 `FractalInfer.Tests` passed (`FRACTAL_REQUIRE_GPU=1` and `FRACTAL_REQUIRE_HF_PARITY=1`). Hugging Face max absolute logit difference 3.98159027e-05, greedy 32 of 32. GPU versus CPU max absolute logit difference 0.0142903328, greedy 32 of 32. Those logits are from the separate-GEMM path. The fused GEMMs, batched attention, and CUDA graph in this tree have not been re-run on the card. Do not copy a tok/s from that day into the table. Single passes moved around with the clocks. Re-run this harness and paste the median.
 
 GPU weights are fp16. The matmul accumulates in fp32. Attention, RoPE, RMSNorm, and SwiGLU stay fp32. `FRACTAL_GPU_PEDANTIC=1` asks cuBLAS for IEEE fp32 math and turns tensor cores off. It is slower. Use it only if greedy tokens disagree with the CPU run.
 
@@ -92,4 +96,4 @@ LLAMA_BENCH=/path/to/llama-bench LLAMA_GGUF=models/qwen2.5-0.5b-instruct-fp16.gg
 
 ## What the GPU test checks
 
-`dotnet test FractalInfer.Tests -c Release` skips GPU tests when no device is present. They are skipped, not passed. `FRACTAL_REQUIRE_GPU=1` makes a missing device a failure. On a machine with a GPU and the weights, the parity test checks that GPU logits stay within 1.5 absolute of the fp32 CPU logits, and that 32 greedy tokens match. That tolerance is the fp16 GEMM, not a claim of bit-exact fp32.
+`dotnet test FractalInfer.Tests -c Release` skips GPU tests when no device is present. They are skipped, not passed. `FRACTAL_REQUIRE_GPU=1` makes a missing device a failure. On a machine with a GPU and the weights, the parity test checks that GPU logits stay within 1.5 absolute of the fp32 CPU logits, and that 32 greedy tokens match. That tolerance is the fp16 GEMM, not a claim of bit-exact fp32. `FRACTAL_GPU_EAGER=1` skips CUDA graph capture so a bad replay can be compared with the eager path. The graph is only the one-token decode. Prefill stays eager either way.

@@ -11,10 +11,21 @@ public sealed class BenchmarkRun
     public string? Dtype { get; init; }
     public string? Device { get; init; }
     public double? WarmupSeconds { get; init; }
+    public int? WarmupRuns { get; init; }
+    public int? Repeats { get; init; }
     public double? TtftSeconds { get; init; }
+    public double? TtftSecondsMin { get; init; }
+    public double? TtftSecondsMax { get; init; }
     public double? PrefillTokPerSec { get; init; }
+    public double? PrefillTokPerSecMin { get; init; }
+    public double? PrefillTokPerSecMax { get; init; }
     public double? DecodeSeconds { get; init; }
     public double? DecodeTokPerSec { get; init; }
+    public double? DecodeTokPerSecMin { get; init; }
+    public double? DecodeTokPerSecMax { get; init; }
+    public double[]? PrefillSamples { get; init; }
+    public double[]? DecodeSamples { get; init; }
+    public double[]? TtftSamples { get; init; }
     public int? PrefillTokens { get; init; }
     public int? DecodeTokens { get; init; }
     public long? VramAllocatedBytes { get; init; }
@@ -93,7 +104,8 @@ public sealed class BenchmarkReport
         sb.AppendLine();
         sb.AppendLine("Numbers below were measured by the command on this machine. Cells that say **pending** were not measured. Do not fill them in from another machine.");
         sb.AppendLine();
-        sb.AppendLine("Warmup is not timed: one token, one decode step, then one full prefill, then the cache is reset. The timed prefill is the next one. Decode tok/s is the single-token forwards after that.");
+        sb.AppendLine("Prompt tok/s, decode tok/s, and TTFT are medians. Min and max are the spread across the repeated runs. GPU clocks and the power state move between runs, so one sample is not a stable number.");
+        sb.AppendLine("The greedy preview repeats when the prefill is the prompt repeated until it fills the token count. That continuation is not a chat answer.");
         sb.AppendLine();
         sb.AppendLine($"- Model: `{Model}`");
         sb.AppendLine($"- Prompt: `{Prompt}`");
@@ -106,8 +118,8 @@ public sealed class BenchmarkReport
         if (Command.Length > 0)
             sb.AppendLine($"- Command: `{Command}`");
         sb.AppendLine();
-        sb.AppendLine("| Backend | Status | Prompt tok/s | Decode tok/s | TTFT (s) | VRAM allocated | Device |");
-        sb.AppendLine("| --- | --- | --- | --- | --- | --- | --- |");
+        sb.AppendLine("| Backend | Status | Prompt tok/s | Decode tok/s | TTFT (s) | Prompt min–max | Decode min–max | VRAM allocated | Device |");
+        sb.AppendLine("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
         foreach (BenchmarkRun run in Runs)
         {
             sb.Append("| ").Append(run.Backend);
@@ -115,13 +127,15 @@ public sealed class BenchmarkReport
             sb.Append(" | ").Append(Num(run.PrefillTokPerSec));
             sb.Append(" | ").Append(Num(run.DecodeTokPerSec));
             sb.Append(" | ").Append(Num(run.TtftSeconds));
+            sb.Append(" | ").Append(Spread(run.PrefillTokPerSecMin, run.PrefillTokPerSecMax));
+            sb.Append(" | ").Append(Spread(run.DecodeTokPerSecMin, run.DecodeTokPerSecMax));
             sb.Append(" | ").Append(VramCell(run));
             sb.Append(" | ").Append(run.Device ?? run.Reason ?? "");
             sb.AppendLine(" |");
         }
 
         string llamaNumbers = string.IsNullOrEmpty(LlamaRaw) ? "pending" : "see raw";
-        sb.AppendLine("| llama.cpp fp16 | " + LlamaStatus + " | " + llamaNumbers + " | " + llamaNumbers + " | " + llamaNumbers + " | " + llamaNumbers + " | see docs/BENCHMARK.md |");
+        sb.AppendLine("| llama.cpp fp16 | " + LlamaStatus + " | " + llamaNumbers + " | " + llamaNumbers + " | " + llamaNumbers + " | " + llamaNumbers + " | " + llamaNumbers + " | " + llamaNumbers + " | see docs/BENCHMARK.md |");
         sb.AppendLine();
         sb.AppendLine("TTFT is the prefill forward that produces the first new token. Decode tok/s counts the single-token forwards after that, not the first token. VRAM allocated is the sum of `cuMemAlloc` bytes for the GPU run, including weights, activations, and the cuBLAS workspace. It is not a colour-coded chart.");
         sb.AppendLine();
@@ -168,10 +182,20 @@ public sealed class BenchmarkReport
         Field(sb, "dtype", run.Dtype, true, 3);
         Field(sb, "device", run.Device, true, 3);
         Field(sb, "warmup_s", NumOrNull(run.WarmupSeconds), false, 3);
+        Field(sb, "warmup_runs", run.WarmupRuns?.ToString(CultureInfo.InvariantCulture) ?? "null", false, 3);
+        Field(sb, "repeats", run.Repeats?.ToString(CultureInfo.InvariantCulture) ?? "null", false, 3);
         Field(sb, "ttft_s", NumOrNull(run.TtftSeconds), false, 3);
+        Field(sb, "ttft_s_min", NumOrNull(run.TtftSecondsMin), false, 3);
+        Field(sb, "ttft_s_max", NumOrNull(run.TtftSecondsMax), false, 3);
         Field(sb, "prefill_tok_s", NumOrNull(run.PrefillTokPerSec), false, 3);
+        Field(sb, "prefill_tok_s_min", NumOrNull(run.PrefillTokPerSecMin), false, 3);
+        Field(sb, "prefill_tok_s_max", NumOrNull(run.PrefillTokPerSecMax), false, 3);
         Field(sb, "decode_s", NumOrNull(run.DecodeSeconds), false, 3);
         Field(sb, "decode_tok_s", NumOrNull(run.DecodeTokPerSec), false, 3);
+        Field(sb, "decode_tok_s_min", NumOrNull(run.DecodeTokPerSecMin), false, 3);
+        Field(sb, "decode_tok_s_max", NumOrNull(run.DecodeTokPerSecMax), false, 3);
+        sb.Append("      \"prefill_tok_s_samples\": ").Append(JsonArray(run.PrefillSamples)).AppendLine(",");
+        sb.Append("      \"decode_tok_s_samples\": ").Append(JsonArray(run.DecodeSamples)).AppendLine(",");
         Field(sb, "prefill_tokens", run.PrefillTokens?.ToString(CultureInfo.InvariantCulture) ?? "null", false, 3);
         Field(sb, "decode_tokens", run.DecodeTokens?.ToString(CultureInfo.InvariantCulture) ?? "null", false, 3);
         Field(sb, "vram_allocated_bytes", run.VramAllocatedBytes?.ToString(CultureInfo.InvariantCulture) ?? "null", false, 3);
@@ -203,6 +227,37 @@ public sealed class BenchmarkReport
         if (run.VramAllocatedBytes is long vram)
             return vram.ToString(CultureInfo.InvariantCulture);
         return run.Status == "measured" ? "n/a" : "pending";
+    }
+
+    public static (double Median, double Min, double Max) Summarize(IReadOnlyList<double> values)
+    {
+        if (values.Count == 0)
+            throw new ArgumentException("Need at least one sample.", nameof(values));
+        var sorted = new double[values.Count];
+        for (int i = 0; i < values.Count; i++)
+            sorted[i] = values[i];
+        Array.Sort(sorted);
+        double median = sorted.Length % 2 == 1
+            ? sorted[sorted.Length / 2]
+            : (sorted[sorted.Length / 2 - 1] + sorted[sorted.Length / 2]) / 2d;
+        return (median, sorted[0], sorted[^1]);
+    }
+
+    private static string Spread(double? min, double? max)
+    {
+        if (min is not double low || max is not double high)
+            return "pending";
+        return Num(low) + "–" + Num(high);
+    }
+
+    private static string JsonArray(double[]? values)
+    {
+        if (values is null)
+            return "null";
+        var parts = new string[values.Length];
+        for (int i = 0; i < values.Length; i++)
+            parts[i] = values[i].ToString("G9", CultureInfo.InvariantCulture);
+        return "[" + string.Join(", ", parts) + "]";
     }
 
     private static string Num(double? value) =>

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Fractal-BLT — a .NET 10 CPU decoder for Qwen2.5-0.5B</title>
-  <meta name="description" content="Float32 CPU inference for Qwen2.5-0.5B-Instruct in C# on .NET 10. Logits match Hugging Face to 4.43e-5. A GPU forward pass is implemented and not yet timed. NVMe expert paging is planned.">
+  <meta name="description" content="Float32 CPU inference for Qwen2.5-0.5B-Instruct in C# on .NET 10. Logits match Hugging Face to 4.43e-5. GPU logits were checked on an RTX 5070 Ti. No GPU tok/s is published. NVMe expert paging is planned.">
   <link rel="stylesheet" href="site.css">
 </head>
 <body>
@@ -32,7 +32,7 @@
           <rect x="1.5" y="1.5" width="15" height="15" rx="3" fill="#ece9f8" stroke="#3d348b" stroke-width="2.2"/>
           <path d="M5 9h8M9 5v8" fill="none" stroke="#3d348b" stroke-width="1.4"/>
         </svg>
-        Built, not timed · GPU
+        Checked, not timed · GPU
       </span>
       <span class="chip">
         <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
@@ -47,7 +47,7 @@
     <p class="lede">
       Fractal-BLT runs <strong>Qwen2.5-0.5B-Instruct</strong> on the CPU with .NET 10 NativeAOT.
       The same prompt matches Hugging Face eager float32 logits, and the speed below was measured on one 4-vCPU machine.
-      A GPU forward pass is in the tree and has not been timed on an RTX 5070 Ti. NVMe expert paging and quantisation are still the plan. No GPU tok/s is shown here.
+      GPU logits were checked on an RTX 5070 Ti on 7 December 2026. NVMe expert paging and quantisation are still the plan. No GPU tok/s is shown here.
     </p>
 
     <section class="stats" id="numbers" aria-label="Measured results">
@@ -90,13 +90,13 @@
           <li>NativeAOT publish for the CLI.</li>
         </ul>
       </section>
-      <section class="card unverified">
+      <section class="card checked">
         <h3>
           <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="2" fill="none" stroke="#3d348b" stroke-width="2"/><path d="M4 8h8M8 4v8" fill="none" stroke="#3d348b" stroke-width="1.4"/></svg>
-          Unverified
+          Checked
         </h3>
         <ul>
-          <li>The same Qwen2 forward on CUDA: fp16 weights, fp32 accumulate, fp32 attention. Aimed at an RTX 5070 Ti (16 GB). Not timed yet.</li>
+          <li>The same Qwen2 forward on CUDA: fp16 weights, fp32 accumulate, fp32 attention. On an RTX 5070 Ti (driver 621.40, CUDA 13.0, .NET 10.0.401) GPU logits stayed within 0.0143 of the CPU, and 32 of 32 greedy tokens matched. That check is the separate-GEMM path. Fused GEMMs and the CUDA graph have not been re-run. Not timed.</li>
         </ul>
       </section>
       <section class="card planned">
@@ -121,12 +121,12 @@
         <tr>
           <td><span class="tag works">WORKS</span></td>
           <td><code>FractalInfer</code></td>
-          <td>The Qwen2.5-0.5B float32 CPU path, plus a GPU path that has not been timed.</td>
+          <td>The Qwen2.5-0.5B float32 CPU path, plus a GPU path whose logits were checked and whose speed is not published.</td>
         </tr>
         <tr>
-          <td><span class="tag unverified">UNVERIFIED</span></td>
+          <td><span class="tag checked">CHECKED</span></td>
           <td><code>Qwen2GpuModel</code></td>
-          <td>CUDA driver API, NVRTC, cuBLAS. Compiles without a GPU. Not measured on hardware.</td>
+          <td>CUDA driver API, NVRTC, cuBLAS. Logits checked on one RTX 5070 Ti. Speed not published. Later fusion is not part of that check.</td>
         </tr>
         <tr>
           <td><span class="tag works">WORKS</span></td>
@@ -150,7 +150,7 @@
         </tr>
       </tbody>
     </table>
-    <p class="fine">Labels carry the meaning. Blue, indigo, orange, and grey are extra. A solid border marks measured work. A double border and horizontal stripes mark code that is in the tree and not timed. A dashed border and diagonal stripes mark planned work. A dotted tag marks a stub. Colour is not the only difference.</p>
+    <p class="fine">Labels carry the meaning. Blue, indigo, orange, and grey are extra. A solid border marks measured work. A double border, a plus icon, and horizontal stripes mark logits that were checked on one GPU, with no speed published. A dashed border and diagonal stripes mark planned work. A dotted tag marks a stub. Colour is not the only difference.</p>
 
     <h2>Older releases</h2>
     <p>

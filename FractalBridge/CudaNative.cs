@@ -29,7 +29,9 @@ public static partial class CudaNative
     [LibraryImport(CudaLib)]
     public static partial CUresult cuDeviceGet(out int device, int ordinal);
 
-    [LibraryImport(CudaLib)]
+    // Size-taking driver entry points must be the _v2 exports. On driver 621.40 the
+    // unsuffixed symbols return CUDA_ERROR_INVALID_CONTEXT (201); the _v2 symbols return 0.
+    [LibraryImport(CudaLib, EntryPoint = "cuCtxCreate_v2")]
     public static partial CUresult cuCtxCreate(out IntPtr pctx, uint flags, int dev);
 
     // Convenience wrappers that invoke Check()
@@ -52,13 +54,13 @@ public static partial class CudaNative
     public static void ModuleGetFunction(out IntPtr hfunc, IntPtr hmod, string name) => Check(cuModuleGetFunction(out hfunc, hmod, name));
     public static void LaunchKernel(IntPtr f, uint gridDimX, uint gridDimY, uint gridDimZ, uint blockDimX, uint blockDimY, uint blockDimZ, uint sharedMemBytes, IntPtr hStream, IntPtr kernelParams, IntPtr extra) => Check(cuLaunchKernel(f, gridDimX, gridDimY, gridDimZ, blockDimX, blockDimY, blockDimZ, sharedMemBytes, hStream, kernelParams, extra));
 
-    [LibraryImport(CudaLib)]
+    [LibraryImport(CudaLib, EntryPoint = "cuMemAlloc_v2")]
     public static partial CUresult cuMemAlloc(out IntPtr dptr, nuint bytesize);
 
-    [LibraryImport(CudaLib)]
+    [LibraryImport(CudaLib, EntryPoint = "cuMemFree_v2")]
     public static partial CUresult cuMemFree(IntPtr dptr);
 
-    [LibraryImport(CudaLib)]
+    [LibraryImport(CudaLib, EntryPoint = "cuMemHostRegister_v2")]
     public static partial CUresult cuMemHostRegister(IntPtr p, nuint bytesize, uint Flags);
 
     [LibraryImport(CudaLib)]
@@ -67,30 +69,30 @@ public static partial class CudaNative
     [LibraryImport(CudaLib)]
     public static partial CUresult cuStreamCreate(out IntPtr phStream, uint flags);
 
-    [LibraryImport(CudaLib)]
+    [LibraryImport(CudaLib, EntryPoint = "cuStreamDestroy_v2")]
     public static partial CUresult cuStreamDestroy(IntPtr hStream);
 
     [LibraryImport(CudaLib)]
     public static partial CUresult cuStreamSynchronize(IntPtr hStream);
 
-    [LibraryImport(CudaLib)]
+    [LibraryImport(CudaLib, EntryPoint = "cuCtxDestroy_v2")]
     public static partial CUresult cuCtxDestroy(IntPtr ctx);
 
-    [LibraryImport(CudaLib)]
+    [LibraryImport(CudaLib, EntryPoint = "cuCtxPushCurrent_v2")]
     public static partial CUresult cuCtxPushCurrent(IntPtr ctx);
 
-    [LibraryImport(CudaLib)]
+    [LibraryImport(CudaLib, EntryPoint = "cuCtxPopCurrent_v2")]
     public static partial CUresult cuCtxPopCurrent(out IntPtr ctx);
 
-    [LibraryImport(CudaLib)]
+    [LibraryImport(CudaLib, EntryPoint = "cuMemcpyHtoDAsync_v2")]
     public static partial CUresult cuMemcpyHtoDAsync(nint dstDevice, nint srcHost, nuint byteCount, nint hStream);
 
-    [LibraryImport(CudaLib)]
+    [LibraryImport(CudaLib, EntryPoint = "cuMemcpyHtoD_v2")]
     public static partial CUresult cuMemcpyHtoD(nint dstDevice, nint srcHost, nuint byteCount);
 
     public static void MemcpyHtoD(IntPtr dstDevice, IntPtr srcHost, nuint byteCount) => Check(cuMemcpyHtoD(dstDevice, srcHost, byteCount));
 
-    [LibraryImport(CudaLib)]
+    [LibraryImport(CudaLib, EntryPoint = "cuMemcpyDtoHAsync_v2")]
     public static partial CUresult cuMemcpyDtoHAsync(nint dstHost, nint srcDevice, nuint byteCount, nint hStream);
 
     [LibraryImport(CudaLib)]
@@ -112,13 +114,13 @@ public static partial class CudaNative
     [LibraryImport(CudaLib)]
     public static partial CUresult cuDevicePrimaryCtxRetain(out nint ctx, int dev);
 
-    [LibraryImport(CudaLib)]
+    [LibraryImport(CudaLib, EntryPoint = "cuDevicePrimaryCtxRelease_v2")]
     public static partial CUresult cuDevicePrimaryCtxRelease(int dev);
 
     [LibraryImport(CudaLib)]
     public static partial CUresult cuCtxSetCurrent(nint ctx);
 
-    [LibraryImport(CudaLib)]
+    [LibraryImport(CudaLib, EntryPoint = "cuMemGetInfo_v2")]
     public static partial CUresult cuMemGetInfo(out nuint free, out nuint total);
 
     [LibraryImport(CudaLib)]
@@ -137,6 +139,33 @@ public static partial class CudaNative
     public static void MemGetInfo(out nuint free, out nuint total) => Check(cuMemGetInfo(out free, out total));
     public static void DeviceGetAttribute(out int value, int attribute, int dev) => Check(cuDeviceGetAttribute(out value, attribute, dev));
     public static void ModuleUnload(nint module) => Check(cuModuleUnload(module));
+
+    public const int StreamCaptureThreadLocal = 1;
+
+    [LibraryImport(CudaLib)]
+    public static partial CUresult cuStreamBeginCapture(nint stream, int mode);
+
+    [LibraryImport(CudaLib)]
+    public static partial CUresult cuStreamEndCapture(nint stream, out nint graph);
+
+    [LibraryImport(CudaLib)]
+    public static partial CUresult cuGraphInstantiateWithFlags(out nint graphExec, nint graph, ulong flags);
+
+    [LibraryImport(CudaLib)]
+    public static partial CUresult cuGraphLaunch(nint graphExec, nint stream);
+
+    [LibraryImport(CudaLib)]
+    public static partial CUresult cuGraphDestroy(nint graph);
+
+    [LibraryImport(CudaLib)]
+    public static partial CUresult cuGraphExecDestroy(nint graphExec);
+
+    public static void StreamBeginCapture(IntPtr stream, int mode) => Check(cuStreamBeginCapture(stream, mode));
+    public static void StreamEndCapture(IntPtr stream, out IntPtr graph) => Check(cuStreamEndCapture(stream, out graph));
+    public static void GraphInstantiateWithFlags(out IntPtr graphExec, IntPtr graph, ulong flags) => Check(cuGraphInstantiateWithFlags(out graphExec, graph, flags));
+    public static void GraphLaunch(IntPtr graphExec, IntPtr stream) => Check(cuGraphLaunch(graphExec, stream));
+    public static void GraphDestroy(IntPtr graph) => Check(cuGraphDestroy(graph));
+    public static void GraphExecDestroy(IntPtr graphExec) => Check(cuGraphExecDestroy(graphExec));
 
     [LibraryImport(CudaLib)]
     public static partial CUresult cuGetErrorString(CUresult error, out nint pStr);

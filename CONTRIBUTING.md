@@ -34,5 +34,5 @@ GitHub Actions ran on 7 December 2026 for pull request #4. The Linux and Windows
 ## What helps right now
 
 - Re-run `scripts/quickstart.sh` and `fractal-infer bench` on another CPU and paste the lines.
-- A GPU run of `docs/BENCHMARK.md` on an RTX 5070 Ti, with the results file and the hardware pasted on the PR. The GPU forward is in the tree and has not been measured.
+- Re-run `docs/BENCHMARK.md` on the RTX 5070 Ti and paste the median, min, and max, plus the hardware. Logits were checked there on 7 December 2026, before the fused GEMMs and the CUDA graph. Those later changes still need a parity re-run (`FRACTAL_REQUIRE_GPU=1`) and a median from the new harness. Do not paste a single-pass tok/s.
 - Doc fixes that remove a claim the code does not back.

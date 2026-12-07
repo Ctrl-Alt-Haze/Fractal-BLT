@@ -64,6 +64,12 @@ public static class Program
         bool raw = options.ContainsKey("raw");
         bool noEos = options.ContainsKey("no-eos") || command == "bench";
         int prefillTarget = GetInt(options, "prefill-tokens", command == "bench" ? 128 : 0);
+        int measuredRuns = GetInt(options, "runs", command == "bench" ? 5 : 1);
+        int warmupRuns = GetInt(options, "warmup", command == "bench" ? 2 : 0);
+        if (measuredRuns < 1)
+            throw new ArgumentException("--runs must be at least 1.");
+        if (warmupRuns < 0)
+            throw new ArgumentException("--warmup must be zero or more.");
         string? outPath = options.TryGetValue("out", out string? givenOut) ? givenOut : null;
         string? llamaLog = options.TryGetValue("llama-log", out string? givenLog) ? givenLog : null;
 
@@ -120,7 +126,7 @@ public static class Program
         {
             {
                 var model = Qwen2Model.Load(modelDir, context, Console.Error.WriteLine);
-                runs.Add(Measure("cpu", "fp32", TensorMath.SimdKind, promptIds, maxNew, tokenizer, model.Forward, () => TensorMath.ArgMax(model.Logits), model.Reset, null, null, null));
+                runs.Add(Measure("cpu", "fp32", TensorMath.SimdKind, promptIds, maxNew, tokenizer, model.Forward, () => TensorMath.ArgMax(model.Logits), model.Reset, null, null, null, warmupRuns, measuredRuns, null));
             }
             GC.Collect();
         }
@@ -137,7 +143,7 @@ public static class Program
                 {
                     using var gpu = Qwen2GpuModel.Load(modelDir, context, Console.Error.WriteLine);
                     long free = gpu.Session.VramFreeBytes;
-                    runs.Add(Measure("gpu", "fp16", gpu.DeviceName, promptIds, maxNew, tokenizer, gpu.Forward, () => TensorMath.ArgMax(gpu.Logits), gpu.Reset, gpu.VramAllocatedBytes, free, gpu.VramTotalBytes));
+                    runs.Add(Measure("gpu", "fp16", gpu.DeviceName, promptIds, maxNew, tokenizer, gpu.Forward, () => TensorMath.ArgMax(gpu.Logits), gpu.Reset, gpu.VramAllocatedBytes, free, gpu.VramTotalBytes, warmupRuns, measuredRuns, () => gpu.DecodeLaunch));
                 }
                 catch (Exception ex)
                 {
@@ -202,42 +208,79 @@ public static class Program
         Action reset,
         long? vramAllocated,
         long? vramFree,
-        long? vramTotal)
+        long? vramTotal,
+        int warmupRuns,
+        int measuredRuns,
+        Func<string>? detail)
     {
+        int[] one = new int[1];
         var warmup = Stopwatch.StartNew();
-        forward(new[] { promptIds[0] });
-        forward(new[] { argmax() });
+        one[0] = promptIds[0];
+        forward(one);
+        one[0] = argmax();
+        forward(one);
         reset();
-        if (promptIds.Length > 1)
+        for (int pass = 0; pass < warmupRuns; pass++)
         {
             forward(promptIds);
+            int token = argmax();
+            for (int i = 0; i < decodeForwards; i++)
+            {
+                one[0] = token;
+                forward(one);
+                token = argmax();
+            }
             reset();
         }
         warmup.Stop();
 
-        var clock = Stopwatch.StartNew();
-        forward(promptIds);
-        clock.Stop();
-        double ttft = clock.Elapsed.TotalSeconds;
-        if (ttft <= 0d)
-            ttft = double.Epsilon;
-        int next = argmax();
-        var generated = new List<int> { next };
-
-        clock.Restart();
-        for (int i = 0; i < decodeForwards; i++)
+        var prefillRates = new double[measuredRuns];
+        var decodeRates = new double[measuredRuns];
+        var ttfts = new double[measuredRuns];
+        var decodeDurations = new double[measuredRuns];
+        string preview = "";
+        for (int run = 0; run < measuredRuns; run++)
         {
-            forward(new[] { next });
-            next = argmax();
-            generated.Add(next);
+            var clock = Stopwatch.StartNew();
+            forward(promptIds);
+            clock.Stop();
+            double prefillSeconds = clock.Elapsed.TotalSeconds;
+            if (prefillSeconds <= 0d)
+                prefillSeconds = double.Epsilon;
+            ttfts[run] = prefillSeconds;
+            prefillRates[run] = promptIds.Length / prefillSeconds;
+            int next = argmax();
+            var generated = new List<int> { next };
+            clock.Restart();
+            for (int i = 0; i < decodeForwards; i++)
+            {
+                one[0] = next;
+                forward(one);
+                next = argmax();
+                generated.Add(next);
+            }
+            clock.Stop();
+            double decodeSeconds = clock.Elapsed.TotalSeconds;
+            if (decodeSeconds <= 0d)
+                decodeSeconds = double.Epsilon;
+            decodeDurations[run] = decodeSeconds;
+            decodeRates[run] = decodeForwards / decodeSeconds;
+            if (run == 0)
+            {
+                preview = tokenizer.Decode(CollectionsMarshal.AsSpan(generated));
+                if (preview.Length > 240)
+                    preview = preview[..240];
+            }
+            reset();
         }
-        clock.Stop();
-        double decodeSeconds = clock.Elapsed.TotalSeconds;
-        if (decodeSeconds <= 0d)
-            decodeSeconds = double.Epsilon;
-        string preview = tokenizer.Decode(CollectionsMarshal.AsSpan(generated));
-        if (preview.Length > 240)
-            preview = preview[..240];
+
+        (double Median, double Min, double Max) prefill = BenchmarkReport.Summarize(prefillRates);
+        (double Median, double Min, double Max) decode = BenchmarkReport.Summarize(decodeRates);
+        (double Median, double Min, double Max) ttft = BenchmarkReport.Summarize(ttfts);
+        string? launch = detail?.Invoke();
+        string note = $"Median of {measuredRuns} runs after {warmupRuns} discarded full passes, plus one priming token and one priming decode. GPU clocks and the power state move between runs; min and max are that spread. The greedy preview repeats when the prefill is the prompt repeated out to the token count. That is not a chat answer.";
+        if (!string.IsNullOrEmpty(launch))
+            note += " Decode launch: " + launch + ".";
 
         return new BenchmarkRun
         {
@@ -246,10 +289,21 @@ public static class Program
             Dtype = dtype,
             Device = device,
             WarmupSeconds = warmup.Elapsed.TotalSeconds,
-            TtftSeconds = ttft,
-            PrefillTokPerSec = promptIds.Length / ttft,
-            DecodeSeconds = decodeSeconds,
-            DecodeTokPerSec = decodeForwards / decodeSeconds,
+            WarmupRuns = warmupRuns,
+            Repeats = measuredRuns,
+            TtftSeconds = ttft.Median,
+            TtftSecondsMin = ttft.Min,
+            TtftSecondsMax = ttft.Max,
+            PrefillTokPerSec = prefill.Median,
+            PrefillTokPerSecMin = prefill.Min,
+            PrefillTokPerSecMax = prefill.Max,
+            DecodeSeconds = BenchmarkReport.Summarize(decodeDurations).Median,
+            DecodeTokPerSec = decode.Median,
+            DecodeTokPerSecMin = decode.Min,
+            DecodeTokPerSecMax = decode.Max,
+            PrefillSamples = prefillRates,
+            DecodeSamples = decodeRates,
+            TtftSamples = ttfts,
             PrefillTokens = promptIds.Length,
             DecodeTokens = decodeForwards,
             VramAllocatedBytes = vramAllocated,
@@ -257,7 +311,7 @@ public static class Program
             VramTotalBytes = vramTotal,
             HostWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64,
             GreedyPreview = preview,
-            Note = "TTFT is the prefill. Decode tok/s excludes that first token. One warmup token and one warmup decode ran first.",
+            Note = note,
         };
     }
 
@@ -274,13 +328,13 @@ public static class Program
             Console.Error.WriteLine(
                 $"backend={run.Backend} warmup_s={run.WarmupSeconds?.ToString("F4", CultureInfo.InvariantCulture)} device={run.Device} threads={Environment.ProcessorCount} dtype={run.Dtype}");
             Console.Error.WriteLine(
-                $"prefill_tokens={run.PrefillTokens} prefill_s={run.TtftSeconds?.ToString("F4", CultureInfo.InvariantCulture)} prefill_tok_s={run.PrefillTokPerSec?.ToString("F3", CultureInfo.InvariantCulture)}");
+                $"prefill_tokens={run.PrefillTokens} repeats={run.Repeats} prefill_tok_s_median={run.PrefillTokPerSec?.ToString("F3", CultureInfo.InvariantCulture)} min={run.PrefillTokPerSecMin?.ToString("F3", CultureInfo.InvariantCulture)} max={run.PrefillTokPerSecMax?.ToString("F3", CultureInfo.InvariantCulture)}");
             Console.Error.WriteLine(
-                $"decode_tokens={run.DecodeTokens} decode_s={run.DecodeSeconds?.ToString("F4", CultureInfo.InvariantCulture)} decode_tok_s={run.DecodeTokPerSec?.ToString("F3", CultureInfo.InvariantCulture)}");
+                $"decode_tokens={run.DecodeTokens} decode_tok_s_median={run.DecodeTokPerSec?.ToString("F3", CultureInfo.InvariantCulture)} min={run.DecodeTokPerSecMin?.ToString("F3", CultureInfo.InvariantCulture)} max={run.DecodeTokPerSecMax?.ToString("F3", CultureInfo.InvariantCulture)} ttft_s_median={run.TtftSeconds?.ToString("F4", CultureInfo.InvariantCulture)}");
             if (run.VramAllocatedBytes is long vram)
                 Console.Error.WriteLine($"vram_allocated_bytes={vram} vram_free_bytes={run.VramFreeBytes} vram_total_bytes={run.VramTotalBytes}");
         }
-        Console.Error.WriteLine("Bench is greedy. Warmup (not timed) is one token, one decode step, and one full prefill, then the cache is reset. The timed prefill is the next one. Decode is that many single-token forwards. TTFT is the prefill time.");
+        Console.Error.WriteLine("Bench is greedy. Figures are medians. Warmup is one priming token, one priming decode, then --warmup full passes, then --runs measured passes. GPU clocks and the power state move between runs.");
     }
 
     private static void WriteReport(string path, string prompt, int seed, float temperature, bool raw, int prefillTokens, int decodeTokens, List<BenchmarkRun> runs, string? llamaLog, string command)
@@ -376,11 +430,11 @@ public static class Program
         Console.WriteLine(
             """
             fractal-infer generate --model <dir> --prompt <text> [--system <text>] [--raw] [--backend cpu|gpu] [--max-new-tokens 64] [--temperature 0] [--seed 1] [--context 2048] [--no-eos]
-            fractal-infer bench --model <dir> [--backend cpu|gpu|both] [--prompt <text>] [--raw] [--prefill-tokens 128] [--max-new-tokens 32] [--seed 1] [--context 2048] [--out results/benchmark.json] [--llama-log results/llama-bench.txt]
+            fractal-infer bench --model <dir> [--backend cpu|gpu|both] [--prompt <text>] [--raw] [--prefill-tokens 128] [--max-new-tokens 32] [--seed 1] [--context 2048] [--warmup 2] [--runs 5] [--out results/benchmark.json] [--llama-log results/llama-bench.txt]
 
             --raw skips the Qwen2.5-Instruct chat template. temperature 0 is greedy argmax.
             --backend defaults to cpu. gpu needs an NVIDIA driver and the CUDA Toolkit 12.8 or newer.
-            The comparison harness is docs/BENCHMARK.md. It uses a fixed prompt and seed.
+            bench reports the median of --runs passes after --warmup discarded passes. See docs/BENCHMARK.md.
             Weights are not committed. Download them with scripts/download-qwen25-0.5b.sh.
             """);
     }

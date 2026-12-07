@@ -41,6 +41,8 @@ dotnet run --project FractalInfer.Cli -c Release -- bench \
   --seed 1 \
   --prefill-tokens "$PREFILL" \
   --max-new-tokens "$DECODE" \
+  --warmup 2 \
+  --runs 5 \
   --out "$OUT" \
   "${LLAMA_ARGS[@]}"
 

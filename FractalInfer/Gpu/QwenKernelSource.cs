@@ -16,11 +16,14 @@ public static class QwenKernelSource
     public const string EmbedTokens = "embed_tokens";
     public const string WriteKv = "write_kv";
     public const string AttentionGqa = "attention_gqa";
+    public const string AttentionGqaToken = "attention_gqa_token";
+    public const string SplitQkvRope = "split_qkv_rope";
+    public const string SwiGluRows = "swiglu_rows";
     public const string CopyRow = "copy_row";
 
     public static readonly string[] Names =
     [
-        RmsNorm, AddInPlace, BiasAdd, F32ToF16, SwiGlu, RopeNeoX, EmbedTokens, WriteKv, AttentionGqa, CopyRow,
+        RmsNorm, AddInPlace, BiasAdd, F32ToF16, SwiGlu, RopeNeoX, EmbedTokens, WriteKv, AttentionGqa, AttentionGqaToken, SplitQkvRope, SwiGluRows, CopyRow,
     ];
 
     public const string Cuda =
@@ -128,13 +131,13 @@ public static class QwenKernelSource
             gate[i] = silu * up[i];
         }
 
-        __global__ void rope_neox(float* states, const float* invFreq, int tokens, int heads, int dim, int position0) {
+        __global__ void rope_neox(float* states, const float* invFreq, const int* position0, int tokens, int heads, int dim) {
             int index = (int)(blockIdx.x * blockDim.x + threadIdx.x);
             if (index >= tokens * heads)
                 return;
             int half = dim >> 1;
             float* head = states + (long long)index * dim;
-            float position = (float)(position0 + index / heads);
+            float position = (float)(*position0 + index / heads);
             for (int i = 0; i < half; i++) {
                 float angle = position * invFreq[i];
                 float c = cosf(angle);
@@ -156,7 +159,7 @@ public static class QwenKernelSource
                 dst[d] = __half2float(row[d]);
         }
 
-        __global__ void write_kv(const float* k, const float* v, float* keyCache, float* valueCache, int seq, int kvHeads, int dim, int maxContext, int position0) {
+        __global__ void write_kv(const float* k, const float* v, float* keyCache, float* valueCache, const int* position0, int seq, int kvHeads, int dim, int maxContext) {
             int index = (int)(blockIdx.x * blockDim.x + threadIdx.x);
             int total = seq * kvHeads * dim;
             if (index >= total)
@@ -166,15 +169,61 @@ public static class QwenKernelSource
             tmp /= dim;
             int h = tmp % kvHeads;
             int s = tmp / kvHeads;
+            int p0 = *position0;
             long long src = ((long long)s * kvHeads + h) * dim + d;
-            long long dst = ((long long)h * maxContext + (position0 + s)) * dim + d;
+            long long dst = ((long long)h * maxContext + (p0 + s)) * dim + d;
             keyCache[dst] = k[src];
             valueCache[dst] = v[src];
         }
 
-        // One query head. q and attn are this token only: [heads, dim].
-        // keyCache and valueCache are [kvHeads, maxContext, dim]. length is the causal count.
-        __global__ void attention_gqa(const float* q, const float* keyCache, const float* valueCache, float* attn, float* scores, int heads, int kvHeads, int dim, int maxContext, int length, float scale) {
+        // grid: (heads, seq). One query head of one token. Scores live in dynamic shared memory.
+        // length = *position0 + blockIdx.y + 1. keyCache is [kvHeads, maxContext, dim].
+        __global__ void attention_gqa(const float* q, const float* keyCache, const float* valueCache, float* attn, const int* position0, int heads, int kvHeads, int dim, int maxContext, float scale) {
+            int h = (int)blockIdx.x;
+            int s = (int)blockIdx.y;
+            if (h >= heads)
+                return;
+            extern __shared__ float score[];
+            const float negInf = __int_as_float(0xFF800000);
+            int length = *position0 + s + 1;
+            int kvHead = h / (heads / kvHeads);
+            const float* query = q + ((long long)s * heads + h) * dim;
+            const float* keys = keyCache + (long long)kvHead * maxContext * dim;
+            const float* values = valueCache + (long long)kvHead * maxContext * dim;
+            float* output = attn + ((long long)s * heads + h) * dim;
+
+            for (int t = (int)threadIdx.x; t < length; t += (int)blockDim.x) {
+                const float* key = keys + (long long)t * dim;
+                float dot = 0.f;
+                for (int d = 0; d < dim; d++)
+                    dot += query[d] * key[d];
+                score[t] = dot * scale;
+            }
+            __syncthreads();
+
+            float maxv = negInf;
+            for (int t = (int)threadIdx.x; t < length; t += (int)blockDim.x)
+                maxv = fmaxf(maxv, score[t]);
+            maxv = block_max(maxv);
+
+            float sum = 0.f;
+            for (int t = (int)threadIdx.x; t < length; t += (int)blockDim.x) {
+                float e = expf(score[t] - maxv);
+                score[t] = e;
+                sum += e;
+            }
+            sum = block_sum(sum);
+            float inv = 1.f / sum;
+            for (int d = (int)threadIdx.x; d < dim; d += (int)blockDim.x) {
+                float acc = 0.f;
+                for (int t = 0; t < length; t++)
+                    acc += score[t] * values[(long long)t * dim + d];
+                output[d] = acc * inv;
+            }
+        }
+
+        // One token, scores in a global buffer of [heads, maxContext]. Used when the chunk does not fit in shared memory.
+        __global__ void attention_gqa_token(const float* q, const float* keyCache, const float* valueCache, float* attn, float* scores, int heads, int kvHeads, int dim, int maxContext, int length, float scale) {
             int h = (int)blockIdx.x;
             if (h >= heads)
                 return;
@@ -214,6 +263,65 @@ public static class QwenKernelSource
                     acc += score[t] * values[(long long)t * dim + d];
                 output[d] = acc * inv;
             }
+        }
+
+        // fused [seq, qDim + kvDim + kvDim] row is [Q | K | V]. Add bias, pack Q/K/V, RoPE on Q and K.
+        __global__ void split_qkv_rope(const float* fused, const float* bias, float* q, float* k, float* v, const float* invFreq, const int* position0, int seq, int qHeads, int kvHeads, int dim) {
+            int totalHeads = qHeads + kvHeads + kvHeads;
+            int index = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+            if (index >= seq * totalHeads)
+                return;
+            int token = index / totalHeads;
+            int head = index - token * totalHeads;
+            int p0 = *position0;
+            int position = p0 + token;
+            int half = dim >> 1;
+            int qCols = qHeads * dim;
+            int kCols = kvHeads * dim;
+            int fusedCols = qCols + kCols + kCols;
+            bool isQ = head < qHeads;
+            bool isK = !isQ && head < qHeads + kvHeads;
+            int local = isQ ? head : isK ? head - qHeads : head - qHeads - kvHeads;
+            int srcBase = isQ ? local * dim : isK ? qCols + local * dim : qCols + kCols + local * dim;
+            const float* src = fused + (long long)token * fusedCols + srcBase;
+            const float* b = bias + srcBase;
+            float* dst = isQ ? q + ((long long)token * qHeads + local) * dim
+                       : isK ? k + ((long long)token * kvHeads + local) * dim
+                             : v + ((long long)token * kvHeads + local) * dim;
+            for (int d = 0; d < dim; d++)
+                dst[d] = src[d] + b[d];
+            if (!isQ && !isK)
+                return;
+            for (int i = 0; i < half; i++) {
+                float angle = (float)position * invFreq[i];
+                float c = cosf(angle);
+                float s = sinf(angle);
+                float x0 = dst[i];
+                float x1 = dst[i + half];
+                dst[i] = x0 * c - x1 * s;
+                dst[i + half] = x1 * c + x0 * s;
+            }
+        }
+
+        // fused [seq, 2 * inter] row is [gate | up]. Write silu(gate) * up to a packed [seq, inter] buffer.
+        __global__ void swiglu_rows(const float* fused, float* gate, int rows, int inter) {
+            int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+            int n = rows * inter;
+            if (i >= n)
+                return;
+            int row = i / inter;
+            int col = i - row * inter;
+            const float* src = fused + (long long)row * (inter * 2);
+            float x = src[col];
+            float up = src[inter + col];
+            float silu;
+            if (x >= 80.f)
+                silu = x;
+            else if (x <= -80.f)
+                silu = 0.f;
+            else
+                silu = x / (1.f + expf(-x));
+            gate[i] = silu * up;
         }
 
         __global__ void copy_row(const float* src, float* dst, int row, int dim) {

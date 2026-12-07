@@ -277,17 +277,26 @@ internal static class NvrtcCompiler
             }
 
             string arch = $"compute_{major}{minor}";
+            string[] includes = CudaIncludePaths.Resolve();
+            log?.Invoke("NVRTC include " + string.Join(", ", includes));
             byte[] optArch = Encoding.UTF8.GetBytes("--gpu-architecture=" + arch + "\0");
             byte[] optFmad = "--fmad=true\0"u8.ToArray();
+            byte[] optInc = Encoding.UTF8.GetBytes("--include-path=" + includes[0] + "\0");
+            byte[]? optCccl = includes.Length > 1 ? Encoding.UTF8.GetBytes("--include-path=" + includes[1] + "\0") : null;
+            int optionCount = optCccl is null ? 3 : 4;
             int compiled;
             unsafe
             {
                 fixed (byte* archPtr = optArch)
                 fixed (byte* fmadPtr = optFmad)
+                fixed (byte* incPtr = optInc)
+                fixed (byte* ccclPtr = optCccl)
                 {
-                    byte*[] opts = new byte*[] { archPtr, fmadPtr };
+                    byte*[] opts = optCccl is null
+                        ? new byte*[] { archPtr, fmadPtr, incPtr }
+                        : new byte*[] { archPtr, fmadPtr, incPtr, ccclPtr };
                     fixed (byte** optPtr = opts)
-                        compiled = api.Compile(program, 2, optPtr);
+                        compiled = api.Compile(program, optionCount, optPtr);
                 }
             }
 
@@ -295,7 +304,7 @@ internal static class NvrtcCompiler
             if (compilerLog.Length > 0)
                 log?.Invoke("NVRTC: " + compilerLog.Trim());
             if (compiled != 0)
-                throw new InvalidOperationException($"NVRTC could not compile for {arch}. CUDA Toolkit 12.8 or newer is required for sm_120 (RTX 5070 Ti). {compilerLog}");
+                throw new InvalidOperationException(CompileFailure(arch, compilerLog));
 
             return api.ReadPtx(program);
         }
@@ -304,6 +313,15 @@ internal static class NvrtcCompiler
             if (program != IntPtr.Zero)
                 api.Destroy(ref program);
         }
+    }
+
+    private static string CompileFailure(string arch, string compilerLog)
+    {
+        if (compilerLog.Contains("cuda_fp16.h", StringComparison.Ordinal))
+            return "NVRTC could not open cuda_fp16.h. Set CUDA_PATH to the toolkit root so include/cuda_fp16.h is on the NVRTC include path. This is not a compute-capability error. " + compilerLog;
+        if (compilerLog.Contains(arch, StringComparison.Ordinal) || compilerLog.Contains("gpu-architecture", StringComparison.OrdinalIgnoreCase))
+            return $"NVRTC does not know {arch}. An RTX 5070 Ti (sm_120) needs the CUDA Toolkit 12.8 or newer. {compilerLog}";
+        return $"NVRTC could not compile for {arch}. {compilerLog}";
     }
 
     private sealed unsafe class NvrtcApi

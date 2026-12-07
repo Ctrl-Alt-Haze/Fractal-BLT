@@ -39,6 +39,8 @@ dotnet run --project FractalInfer.Cli -c Release -- bench `
     --seed 1 `
     --prefill-tokens $Prefill `
     --max-new-tokens $Decode `
+    --warmup 2 `
+    --runs 5 `
     --out $Out `
     @llamaArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

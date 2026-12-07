@@ -20,7 +20,14 @@ public sealed class CudaSession : IDisposable
     private readonly Dictionary<string, IntPtr> _functions;
     private readonly List<DeviceBuffer> _buffers = [];
     private DeviceBuffer? _scratch;
+    private DeviceBuffer? _scalar;
+    private readonly int[] _scalarHost = new int[1];
+    private IntPtr _graph;
+    private IntPtr _graphExec;
+    private bool _capturing;
     private bool _disposed;
+
+    internal const int MaxAttentionSharedBytes = 47 * 1024;
 
     private CudaSession(Action<string>? log)
     {
@@ -184,7 +191,8 @@ public sealed class CudaSession : IDisposable
 
     public void Rope(DeviceBuffer states, DeviceBuffer invFreq, int tokens, int heads, int dim, int position0)
     {
-        LaunchRope(states, invFreq, tokens, heads, dim, position0);
+        DeviceBuffer position = WriteScalar(position0);
+        LaunchRope(states, invFreq, position, tokens, heads, dim);
         Synchronize();
     }
 
@@ -202,13 +210,15 @@ public sealed class CudaSession : IDisposable
 
     public void WriteKv(DeviceBuffer key, DeviceBuffer value, DeviceBuffer keyCache, DeviceBuffer valueCache, int seq, int kvHeads, int dim, int maxContext, int position0)
     {
-        LaunchWriteKv(key, value, keyCache, valueCache, seq, kvHeads, dim, maxContext, position0);
+        DeviceBuffer position = WriteScalar(position0);
+        LaunchWriteKv(key, value, keyCache, valueCache, position, seq, kvHeads, dim, maxContext);
         Synchronize();
     }
 
     public void Attention(DeviceBuffer query, DeviceBuffer keyCache, DeviceBuffer valueCache, DeviceBuffer attn, DeviceBuffer scores, int seq, int heads, int kvHeads, int dim, int maxContext, int position0)
     {
-        LaunchAttention(query, keyCache, valueCache, attn, scores, seq, heads, kvHeads, dim, maxContext, position0);
+        DeviceBuffer position = WriteScalar(position0);
+        LaunchAttention(query, keyCache, valueCache, attn, scores, position, seq, heads, kvHeads, dim, maxContext, position0);
         Synchronize();
     }
 
@@ -248,24 +258,78 @@ public sealed class CudaSession : IDisposable
         LaunchLinear(QwenKernelSource.SwiGlu, n, gate.Pointer, up.Pointer);
     }
 
-    internal void LaunchRope(DeviceBuffer states, DeviceBuffer invFreq, int tokens, int heads, int dim, int position0)
+    internal void LaunchSwiGluRows(DeviceBuffer fused, DeviceBuffer gate, int rows, int inter)
+    {
+        int n = rows * inter;
+        Require(fused, (long)rows * inter * 2 * sizeof(float));
+        Require(gate, (long)n * sizeof(float));
+        if (n == 0)
+            return;
+        Bind();
+        unsafe
+        {
+            IntPtr src = fused.Pointer, dst = gate.Pointer;
+            IntPtr* args = stackalloc IntPtr[4];
+            args[0] = (IntPtr)(&src);
+            args[1] = (IntPtr)(&dst);
+            args[2] = (IntPtr)(&rows);
+            args[3] = (IntPtr)(&inter);
+            Launch(QwenKernelSource.SwiGluRows, Grid(n, 256), 256, args);
+        }
+    }
+
+    internal void LaunchSplitQkv(DeviceBuffer fused, DeviceBuffer bias, DeviceBuffer q, DeviceBuffer k, DeviceBuffer v, DeviceBuffer invFreq, DeviceBuffer position, int seq, int qHeads, int kvHeads, int dim)
+    {
+        int totalHeads = qHeads + kvHeads + kvHeads;
+        int fusedCols = totalHeads * dim;
+        Require(fused, (long)seq * fusedCols * sizeof(float));
+        Require(bias, (long)fusedCols * sizeof(float));
+        Require(q, (long)seq * qHeads * dim * sizeof(float));
+        Require(k, (long)seq * kvHeads * dim * sizeof(float));
+        Require(v, (long)seq * kvHeads * dim * sizeof(float));
+        Require(position, sizeof(int));
+        int total = seq * totalHeads;
+        if (total == 0)
+            return;
+        Bind();
+        unsafe
+        {
+            IntPtr f = fused.Pointer, b = bias.Pointer, qp = q.Pointer, kp = k.Pointer, vp = v.Pointer, freq = invFreq.Pointer, pos = position.Pointer;
+            IntPtr* args = stackalloc IntPtr[11];
+            args[0] = (IntPtr)(&f);
+            args[1] = (IntPtr)(&b);
+            args[2] = (IntPtr)(&qp);
+            args[3] = (IntPtr)(&kp);
+            args[4] = (IntPtr)(&vp);
+            args[5] = (IntPtr)(&freq);
+            args[6] = (IntPtr)(&pos);
+            args[7] = (IntPtr)(&seq);
+            args[8] = (IntPtr)(&qHeads);
+            args[9] = (IntPtr)(&kvHeads);
+            args[10] = (IntPtr)(&dim);
+            Launch(QwenKernelSource.SplitQkvRope, Grid(total, 128), 128, args);
+        }
+    }
+
+    internal void LaunchRope(DeviceBuffer states, DeviceBuffer invFreq, DeviceBuffer position, int tokens, int heads, int dim)
     {
         Require(states, (long)tokens * heads * dim * sizeof(float));
         Require(invFreq, (long)(dim / 2) * sizeof(float));
+        Require(position, sizeof(int));
         int total = tokens * heads;
         if (total == 0)
             return;
         Bind();
         unsafe
         {
-            IntPtr s = states.Pointer, freq = invFreq.Pointer;
+            IntPtr s = states.Pointer, freq = invFreq.Pointer, pos = position.Pointer;
             IntPtr* args = stackalloc IntPtr[6];
             args[0] = (IntPtr)(&s);
             args[1] = (IntPtr)(&freq);
-            args[2] = (IntPtr)(&tokens);
-            args[3] = (IntPtr)(&heads);
-            args[4] = (IntPtr)(&dim);
-            args[5] = (IntPtr)(&position0);
+            args[2] = (IntPtr)(&pos);
+            args[3] = (IntPtr)(&tokens);
+            args[4] = (IntPtr)(&heads);
+            args[5] = (IntPtr)(&dim);
             Launch(QwenKernelSource.RopeNeoX, Grid(total, 128), 128, args);
         }
     }
@@ -337,50 +401,66 @@ public sealed class CudaSession : IDisposable
         }
     }
 
-    internal void LaunchWriteKv(DeviceBuffer key, DeviceBuffer value, DeviceBuffer keyCache, DeviceBuffer valueCache, int seq, int kvHeads, int dim, int maxContext, int position0)
+    internal void LaunchWriteKv(DeviceBuffer key, DeviceBuffer value, DeviceBuffer keyCache, DeviceBuffer valueCache, DeviceBuffer position, int seq, int kvHeads, int dim, int maxContext)
     {
         int total = seq * kvHeads * dim;
         Require(key, (long)total * sizeof(float));
         Require(value, (long)total * sizeof(float));
+        Require(position, sizeof(int));
         if (total == 0)
             return;
         Bind();
         unsafe
         {
-            IntPtr k = key.Pointer, v = value.Pointer, kc = keyCache.Pointer, vc = valueCache.Pointer;
+            IntPtr k = key.Pointer, v = value.Pointer, kc = keyCache.Pointer, vc = valueCache.Pointer, pos = position.Pointer;
             IntPtr* args = stackalloc IntPtr[9];
             args[0] = (IntPtr)(&k);
             args[1] = (IntPtr)(&v);
             args[2] = (IntPtr)(&kc);
             args[3] = (IntPtr)(&vc);
-            args[4] = (IntPtr)(&seq);
-            args[5] = (IntPtr)(&kvHeads);
-            args[6] = (IntPtr)(&dim);
-            args[7] = (IntPtr)(&maxContext);
-            args[8] = (IntPtr)(&position0);
+            args[4] = (IntPtr)(&pos);
+            args[5] = (IntPtr)(&seq);
+            args[6] = (IntPtr)(&kvHeads);
+            args[7] = (IntPtr)(&dim);
+            args[8] = (IntPtr)(&maxContext);
             Launch(QwenKernelSource.WriteKv, Grid(total, 256), 256, args);
         }
     }
 
-    internal void LaunchAttention(DeviceBuffer query, DeviceBuffer keyCache, DeviceBuffer valueCache, DeviceBuffer attn, DeviceBuffer scores, int seq, int heads, int kvHeads, int dim, int maxContext, int position0)
+    internal void LaunchAttention(DeviceBuffer query, DeviceBuffer keyCache, DeviceBuffer valueCache, DeviceBuffer attn, DeviceBuffer scores, DeviceBuffer position, int seq, int heads, int kvHeads, int dim, int maxContext, int position0)
     {
-        if (heads % kvHeads != 0)
+        if (kvHeads == 0 || heads % kvHeads != 0)
             throw new ArgumentException("Query heads must divide into KV heads.");
         Require(query, (long)seq * heads * dim * sizeof(float));
         Require(attn, (long)seq * heads * dim * sizeof(float));
-        Require(scores, (long)heads * maxContext * sizeof(float));
+        Require(position, sizeof(int));
         long cacheBytes = (long)kvHeads * maxContext * dim * sizeof(float);
         Require(keyCache, cacheBytes);
         Require(valueCache, cacheBytes);
+        if (position0 + seq > maxContext)
+            throw new InvalidOperationException($"Attention length {position0 + seq} exceeds the cache {maxContext}.");
+        long shared = (long)maxContext * sizeof(float);
+        if (shared <= MaxAttentionSharedBytes)
+        {
+            LaunchAttentionBatched(query, keyCache, valueCache, attn, position, seq, heads, kvHeads, dim, maxContext, (int)shared);
+            return;
+        }
+
+        if (_capturing)
+            throw new InvalidOperationException("CUDA graph capture does not cover a context this long.");
+        Require(scores, (long)heads * maxContext * sizeof(float));
         float scale = 1f / MathF.Sqrt(dim);
         for (int s = 0; s < seq; s++)
         {
             int length = position0 + s + 1;
-            if (length > maxContext)
-                throw new InvalidOperationException($"Attention length {length} exceeds the cache {maxContext}.");
+            _scalarHost[0] = position0 + s;
+            Upload(position, _scalarHost.AsSpan(0, 1));
             long byteOffset = (long)s * heads * dim * sizeof(float);
             LaunchAttentionToken(Offset(query, byteOffset), keyCache.Pointer, valueCache.Pointer, Offset(attn, byteOffset), scores.Pointer, heads, kvHeads, dim, maxContext, length, scale);
         }
+
+        _scalarHost[0] = position0;
+        Upload(position, _scalarHost.AsSpan(0, 1));
     }
 
     internal void LaunchCopyRow(DeviceBuffer source, DeviceBuffer destination, int row, int dim)
@@ -408,6 +488,10 @@ public sealed class CudaSession : IDisposable
         try
         {
             CudaNative.CtxSetCurrent(_context);
+            if (_graphExec != IntPtr.Zero)
+                CudaNative.GraphExecDestroy(_graphExec);
+            if (_graph != IntPtr.Zero)
+                CudaNative.GraphDestroy(_graph);
             if (_cublasHandle != IntPtr.Zero)
                 _cublas.Destroy(_cublasHandle);
             foreach (DeviceBuffer buffer in _buffers)
@@ -441,7 +525,7 @@ public sealed class CudaSession : IDisposable
             args[8] = (IntPtr)(&maxContext);
             args[9] = (IntPtr)(&length);
             args[10] = (IntPtr)(&scale);
-            Launch(QwenKernelSource.AttentionGqa, heads, 128, args);
+            Launch(QwenKernelSource.AttentionGqaToken, heads, 128, args);
         }
     }
 
@@ -486,19 +570,144 @@ public sealed class CudaSession : IDisposable
         if (elements <= 0)
             return;
         long bytes = checked(elements * 2);
+        if (_capturing && (_scratch == null || _scratch.Bytes < bytes))
+            throw new InvalidOperationException("GEMM scratch would grow during CUDA graph capture.");
         if (_scratch != null && _scratch.Bytes >= bytes)
             return;
         Synchronize();
         _scratch = Allocate(bytes);
     }
 
-    private unsafe void Launch(string name, int grid, int block, IntPtr* args)
+    internal void CopyHtoDAsync(IntPtr host, DeviceBuffer destination, nuint bytes)
     {
-        if (grid <= 0)
+        Require(destination, (long)bytes);
+        if (bytes == 0)
+            return;
+        Bind();
+        CudaNative.MemcpyHtoDAsync(destination.Pointer, host, bytes, _stream);
+    }
+
+    internal void CopyDtoHAsync(IntPtr host, DeviceBuffer source, nuint bytes)
+    {
+        Require(source, (long)bytes);
+        if (bytes == 0)
+            return;
+        Bind();
+        CudaNative.MemcpyDtoHAsync(host, source.Pointer, bytes, _stream);
+    }
+
+    internal void RegisterHost(IntPtr host, nuint bytes)
+    {
+        Bind();
+        CudaNative.MemHostRegister(host, bytes, 0);
+    }
+
+    internal void UnregisterHost(IntPtr host)
+    {
+        if (host == IntPtr.Zero || _disposed)
+            return;
+        Bind();
+        CudaNative.MemHostUnregister(host);
+    }
+
+    internal bool TryCapture(Action record, out string error)
+    {
+        error = "";
+        IntPtr graph = IntPtr.Zero;
+        bool began = false;
+        try
+        {
+            Bind();
+            CudaNative.StreamBeginCapture(_stream, CudaNative.StreamCaptureThreadLocal);
+            began = true;
+            _capturing = true;
+            record();
+            _capturing = false;
+            CudaNative.StreamEndCapture(_stream, out graph);
+            began = false;
+            CudaNative.GraphInstantiateWithFlags(out IntPtr exec, graph, 0);
+            _graph = graph;
+            _graphExec = exec;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _capturing = false;
+            error = ex.Message;
+            if (began)
+            {
+                try
+                {
+                    CudaNative.StreamEndCapture(_stream, out IntPtr leftover);
+                    if (leftover != IntPtr.Zero)
+                        CudaNative.GraphDestroy(leftover);
+                }
+                catch (CudaException)
+                {
+                    // The stream was not left in capture, or ending it failed after the original error.
+                }
+            }
+
+            if (graph != IntPtr.Zero)
+            {
+                try { CudaNative.GraphDestroy(graph); }
+                catch (CudaException) { }
+            }
+
+            return false;
+        }
+    }
+
+    internal void LaunchGraph()
+    {
+        if (_graphExec == IntPtr.Zero)
+            throw new InvalidOperationException("No CUDA graph is captured.");
+        Bind();
+        CudaNative.GraphLaunch(_graphExec, _stream);
+    }
+
+    internal bool HasGraph => _graphExec != IntPtr.Zero;
+
+    private DeviceBuffer WriteScalar(int value)
+    {
+        _scalar ??= Allocate(sizeof(int));
+        _scalarHost[0] = value;
+        Upload(_scalar, _scalarHost.AsSpan(0, 1));
+        return _scalar;
+    }
+
+    private unsafe void LaunchAttentionBatched(DeviceBuffer query, DeviceBuffer keyCache, DeviceBuffer valueCache, DeviceBuffer attn, DeviceBuffer position, int seq, int heads, int kvHeads, int dim, int maxContext, int sharedBytes)
+    {
+        if (seq == 0)
+            return;
+        Bind();
+        float scale = 1f / MathF.Sqrt(dim);
+        IntPtr q = query.Pointer, k = keyCache.Pointer, v = valueCache.Pointer, a = attn.Pointer, pos = position.Pointer;
+        IntPtr* args = stackalloc IntPtr[10];
+        args[0] = (IntPtr)(&q);
+        args[1] = (IntPtr)(&k);
+        args[2] = (IntPtr)(&v);
+        args[3] = (IntPtr)(&a);
+        args[4] = (IntPtr)(&pos);
+        args[5] = (IntPtr)(&heads);
+        args[6] = (IntPtr)(&kvHeads);
+        args[7] = (IntPtr)(&dim);
+        args[8] = (IntPtr)(&maxContext);
+        args[9] = (IntPtr)(&scale);
+        Launch(QwenKernelSource.AttentionGqa, heads, seq, 128, sharedBytes, args);
+    }
+
+    private unsafe void Launch(string name, int grid, int block, IntPtr* args) => Launch(name, grid, 1, block, 0, args);
+
+    private unsafe void Launch(string name, int gridX, int gridY, int block, int sharedBytes, IntPtr* args)
+    {
+        if (gridX <= 0 || gridY <= 0)
             return;
         if ((block % 32) != 0)
             throw new InvalidOperationException($"Block size {block} must be a multiple of 32.");
-        CudaNative.LaunchKernel(_functions[name], (uint)grid, 1, 1, (uint)block, 1, 1, 0, _stream, (IntPtr)args, IntPtr.Zero);
+        if (sharedBytes < 0)
+            throw new ArgumentOutOfRangeException(nameof(sharedBytes));
+        CudaNative.LaunchKernel(_functions[name], (uint)gridX, (uint)gridY, 1, (uint)block, 1, 1, (uint)sharedBytes, _stream, (IntPtr)args, IntPtr.Zero);
     }
 
     private void Bind()

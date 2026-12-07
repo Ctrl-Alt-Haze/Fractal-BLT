@@ -182,7 +182,7 @@ h2 {
 }
 
 .card.works h3 { color: var(--blue); }
-.card.unverified {
+.card.checked {
   border: 3px double var(--indigo);
   background:
     repeating-linear-gradient(
@@ -195,7 +195,7 @@ h2 {
 }
 
 .card.planned h3 { color: var(--orange); }
-.card.unverified h3 { color: var(--indigo); }
+.card.checked h3 { color: var(--indigo); }
 
 .card ul { margin: 0; padding-left: 18px; }
 
@@ -248,7 +248,7 @@ tr:last-child td { border-bottom: 0; }
 
 .tag.works { color: var(--blue); border-color: var(--blue); background: var(--blue-wash); }
 .tag.planned { color: var(--orange); border-style: dashed; border-color: var(--orange); background: var(--orange-wash); }
-.tag.unverified { color: var(--indigo); border-style: double; border-width: 3px; border-color: var(--indigo); background: var(--indigo-wash); }
+.tag.checked { color: var(--indigo); border-style: double; border-width: 3px; border-color: var(--indigo); background: var(--indigo-wash); }
 .tag.stub { color: var(--slate); border-style: dotted; background: var(--slate-wash); }
 
 footer {
