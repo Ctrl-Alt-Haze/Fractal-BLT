@@ -20,7 +20,7 @@ FRACTAL_MODEL_DIR="$PWD/models/Qwen2.5-0.5B-Instruct" FRACTAL_REQUIRE_HF_PARITY=
   dotnet test FractalInfer.Tests -c Release
 ```
 
-A GPU is not required. CUDA tests skip when no driver is present.
+A GPU is not required. CUDA tests skip when no driver is present. `FRACTAL_REQUIRE_GPU=1` makes a missing GPU a failure instead of a skip. Do not set that variable in CI.
 
 GitHub Actions does not run. The account is billing-locked. Paste your local build and test output on the pull request.
 
@@ -34,5 +34,5 @@ GitHub Actions does not run. The account is billing-locked. Paste your local bui
 ## What helps right now
 
 - Re-run `scripts/quickstart.sh` and `fractal-infer bench` on another CPU and paste the lines.
-- A GPU forward pass for this same Qwen2.5-0.5B model, with logits compared to the CPU run.
+- A GPU run of `docs/BENCHMARK.md` on an RTX 5070 Ti, with the results file and the hardware pasted on the PR. The GPU forward is in the tree and has not been measured.
 - Doc fixes that remove a claim the code does not back.

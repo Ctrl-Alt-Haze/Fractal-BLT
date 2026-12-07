@@ -1,11 +1,13 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using FractalInfer;
 
 namespace FractalInfer.Cli;
 
 /// <summary>
-/// CPU Qwen2.5 inference. This is the real text path. FractalServe's HTTP chat route is a labeled stub.
+/// Qwen2.5 inference. The CPU path is float32. The GPU path is fp16 weights with fp32 accumulate.
+/// FractalServe's HTTP chat route is a labeled stub and is not this program.
 /// </summary>
 public static class Program
 {
@@ -32,6 +34,18 @@ public static class Program
             return 1;
         }
 
+        string backend = options.TryGetValue("backend", out string? givenBackend) ? givenBackend : "cpu";
+        if (backend is not ("cpu" or "gpu" or "both"))
+        {
+            Console.Error.WriteLine("--backend must be cpu, gpu, or both.");
+            return 1;
+        }
+        if (command == "generate" && backend == "both")
+        {
+            Console.Error.WriteLine("generate accepts --backend cpu or gpu.");
+            return 1;
+        }
+
         string prompt = options.TryGetValue("prompt", out string? given)
             ? given
             : command == "bench"
@@ -50,9 +64,20 @@ public static class Program
         bool raw = options.ContainsKey("raw");
         bool noEos = options.ContainsKey("no-eos") || command == "bench";
         int prefillTarget = GetInt(options, "prefill-tokens", command == "bench" ? 128 : 0);
+        string? outPath = options.TryGetValue("out", out string? givenOut) ? givenOut : null;
+        string? llamaLog = options.TryGetValue("llama-log", out string? givenLog) ? givenLog : null;
+
+        if ((backend is "gpu" or "both") && !GpuProbe.TryProbe(out string probeReason))
+        {
+            if (backend == "gpu")
+            {
+                Console.Error.WriteLine(probeReason);
+                return 1;
+            }
+            Console.Error.WriteLine("GPU backend skipped: " + probeReason);
+        }
 
         var tokenizer = BpeTokenizer.Load(Path.Combine(modelDir, "tokenizer.json"));
-        var model = Qwen2Model.Load(modelDir, context, Console.Error.WriteLine);
         string text = raw ? prompt : BpeTokenizer.ApplyQwen25Instruct(prompt, options.GetValueOrDefault("system"));
         int[] promptIds = tokenizer.Encode(text);
         if (command == "bench" && prefillTarget > 0 && promptIds.Length < prefillTarget)
@@ -61,7 +86,6 @@ public static class Program
             while (repeated.Count < prefillTarget)
                 repeated.AddRange(promptIds);
             promptIds = repeated.Take(prefillTarget).ToArray();
-            text = tokenizer.Decode(promptIds);
         }
 
         if (promptIds.Length == 0)
@@ -69,24 +93,74 @@ public static class Program
             Console.Error.WriteLine("Prompt tokenized to zero tokens.");
             return 1;
         }
-        if (promptIds.Length >= model.MaxContext)
+        if (promptIds.Length >= context)
         {
-            Console.Error.WriteLine($"Prompt is {promptIds.Length} tokens and context is {model.MaxContext}.");
+            Console.Error.WriteLine($"Prompt is {promptIds.Length} tokens and context is {context}.");
             return 1;
         }
 
         var rng = temperature > 0f ? new Random(seed) : null;
-        var stop = new HashSet<int>(model.Config.StopTokenIds);
-        if (command == "bench")
-            return Bench(model, tokenizer, promptIds, maxNew);
-        return Generate(model, tokenizer, promptIds, maxNew, temperature, rng, stop, noEos);
+        if (command == "generate")
+        {
+            if (backend == "gpu")
+            {
+                using var gpu = Qwen2GpuModel.Load(modelDir, context, Console.Error.WriteLine);
+                var stop = new HashSet<int>(gpu.Config.StopTokenIds);
+                return Generate(tokenizer, promptIds, maxNew, temperature, rng, stop, noEos, gpu.NextToken, "fp16", gpu.DeviceName);
+            }
+
+            var model = Qwen2Model.Load(modelDir, context, Console.Error.WriteLine);
+            var cpuStop = new HashSet<int>(model.Config.StopTokenIds);
+            return Generate(tokenizer, promptIds, maxNew, temperature, rng, cpuStop, noEos, model.NextToken, "fp32", TensorMath.SimdKind);
+        }
+
+        var runs = new List<BenchmarkRun>();
+        int exit = 0;
+        if (backend is "cpu" or "both")
+        {
+            {
+                var model = Qwen2Model.Load(modelDir, context, Console.Error.WriteLine);
+                runs.Add(Measure("cpu", "fp32", TensorMath.SimdKind, promptIds, maxNew, tokenizer, model.Forward, () => TensorMath.ArgMax(model.Logits), model.Reset, null, null, null));
+            }
+            GC.Collect();
+        }
+
+        if (backend is "gpu" or "both")
+        {
+            if (!GpuProbe.TryProbe(out string reason))
+            {
+                runs.Add(new BenchmarkRun { Backend = "gpu", Status = "skipped", Reason = reason, Note = "No GPU numbers. FRACTAL_REQUIRE_GPU is not set, so this is a skip and not a measurement." });
+            }
+            else
+            {
+                try
+                {
+                    using var gpu = Qwen2GpuModel.Load(modelDir, context, Console.Error.WriteLine);
+                    long free = gpu.Session.VramFreeBytes;
+                    runs.Add(Measure("gpu", "fp16", gpu.DeviceName, promptIds, maxNew, tokenizer, gpu.Forward, () => TensorMath.ArgMax(gpu.Logits), gpu.Reset, gpu.VramAllocatedBytes, free, gpu.VramTotalBytes));
+                }
+                catch (Exception ex)
+                {
+                    runs.Add(new BenchmarkRun { Backend = "gpu", Status = "failed", Reason = ex.Message });
+                    exit = 1;
+                }
+            }
+        }
+
+        PrintRuns(runs);
+        if (outPath != null)
+            WriteReport(outPath, prompt, seed, temperature, raw, promptIds.Length, maxNew, runs, llamaLog, string.Join(' ', args));
+        return exit;
     }
 
-    private static int Generate(Qwen2Model model, BpeTokenizer tokenizer, int[] promptIds, int maxNew, float temperature, Random? rng, HashSet<int> stop, bool noEos)
+    private delegate int NextTokenFn(ReadOnlySpan<int> tokenIds, float temperature, Random? random);
+    private delegate void ForwardFn(ReadOnlySpan<int> tokenIds);
+
+    private static int Generate(BpeTokenizer tokenizer, int[] promptIds, int maxNew, float temperature, Random? rng, HashSet<int> stop, bool noEos, NextTokenFn nextToken, string dtype, string device)
     {
         var produced = new List<int>(maxNew);
         var clock = Stopwatch.StartNew();
-        int first = model.NextToken(promptIds, temperature, rng);
+        int first = nextToken(promptIds, temperature, rng);
         clock.Stop();
         double prefillSeconds = clock.Elapsed.TotalSeconds;
         produced.Add(first);
@@ -95,7 +169,7 @@ public static class Program
         {
             if (!noEos && stop.Contains(produced[^1]))
                 break;
-            int next = model.NextToken(new[] { produced[^1] }, temperature, rng);
+            int next = nextToken(new[] { produced[^1] }, temperature, rng);
             if (!noEos && stop.Contains(next))
             {
                 produced.Add(next);
@@ -107,48 +181,152 @@ public static class Program
         int decodeForwards = Math.Max(0, produced.Count - 1);
         double decodeSeconds = clock.Elapsed.TotalSeconds;
 
-        Console.WriteLine(tokenizer.Decode(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(produced)));
+        Console.WriteLine(tokenizer.Decode(CollectionsMarshal.AsSpan(produced)));
         Console.Error.WriteLine(
             $"prefill_tokens={promptIds.Length} prefill_s={prefillSeconds.ToString("F4", CultureInfo.InvariantCulture)} prefill_tok_s={Rate(promptIds.Length, prefillSeconds)}");
         Console.Error.WriteLine(
-            $"decode_tokens={decodeForwards} decode_s={decodeSeconds.ToString("F4", CultureInfo.InvariantCulture)} decode_tok_s={Rate(decodeForwards, decodeSeconds)} simd={TensorMath.SimdKind} dtype=fp32");
+            $"decode_tokens={decodeForwards} decode_s={decodeSeconds.ToString("F4", CultureInfo.InvariantCulture)} decode_tok_s={Rate(decodeForwards, decodeSeconds)} device={device} dtype={dtype}");
         Console.Error.WriteLine("decode_tokens counts one-token forwards after the prefill. The first sampled token comes from the prefill logits and is not included.");
         return 0;
     }
 
-    private static int Bench(Qwen2Model model, BpeTokenizer tokenizer, int[] promptIds, int decodeForwards)
+    private static BenchmarkRun Measure(
+        string backend,
+        string dtype,
+        string device,
+        int[] promptIds,
+        int decodeForwards,
+        BpeTokenizer tokenizer,
+        ForwardFn forward,
+        Func<int> argmax,
+        Action reset,
+        long? vramAllocated,
+        long? vramFree,
+        long? vramTotal)
     {
-        int warmupToken = promptIds[0];
         var warmup = Stopwatch.StartNew();
-        model.Forward(new[] { warmupToken });
-        model.Forward(new[] { TensorMath.ArgMax(model.Logits) });
+        forward(new[] { promptIds[0] });
+        forward(new[] { argmax() });
+        reset();
+        if (promptIds.Length > 1)
+        {
+            forward(promptIds);
+            reset();
+        }
         warmup.Stop();
-        model.Reset();
 
         var clock = Stopwatch.StartNew();
-        model.Forward(promptIds);
+        forward(promptIds);
         clock.Stop();
-        double prefillSeconds = clock.Elapsed.TotalSeconds;
-        int next = TensorMath.ArgMax(model.Logits);
+        double ttft = clock.Elapsed.TotalSeconds;
+        if (ttft <= 0d)
+            ttft = double.Epsilon;
+        int next = argmax();
+        var generated = new List<int> { next };
 
         clock.Restart();
         for (int i = 0; i < decodeForwards; i++)
         {
-            model.Forward(new[] { next });
-            next = TensorMath.ArgMax(model.Logits);
+            forward(new[] { next });
+            next = argmax();
+            generated.Add(next);
         }
         clock.Stop();
         double decodeSeconds = clock.Elapsed.TotalSeconds;
+        if (decodeSeconds <= 0d)
+            decodeSeconds = double.Epsilon;
+        string preview = tokenizer.Decode(CollectionsMarshal.AsSpan(generated));
+        if (preview.Length > 240)
+            preview = preview[..240];
 
-        Console.WriteLine(tokenizer.Decode(promptIds[..Math.Min(promptIds.Length, 32)]));
-        Console.Error.WriteLine(
-            $"warmup_s={warmup.Elapsed.TotalSeconds.ToString("F4", CultureInfo.InvariantCulture)} simd={TensorMath.SimdKind} threads={Environment.ProcessorCount} dtype=fp32");
-        Console.Error.WriteLine(
-            $"prefill_tokens={promptIds.Length} prefill_s={prefillSeconds.ToString("F4", CultureInfo.InvariantCulture)} prefill_tok_s={Rate(promptIds.Length, prefillSeconds)}");
-        Console.Error.WriteLine(
-            $"decode_tokens={decodeForwards} decode_s={decodeSeconds.ToString("F4", CultureInfo.InvariantCulture)} decode_tok_s={Rate(decodeForwards, decodeSeconds)}");
-        Console.Error.WriteLine("Bench is greedy, after one warmup token plus one warmup decode, with weights already loaded. Prefill reads every matrix once across the prompt. Decode is that many single-token forwards.");
-        return 0;
+        return new BenchmarkRun
+        {
+            Backend = backend,
+            Status = "measured",
+            Dtype = dtype,
+            Device = device,
+            WarmupSeconds = warmup.Elapsed.TotalSeconds,
+            TtftSeconds = ttft,
+            PrefillTokPerSec = promptIds.Length / ttft,
+            DecodeSeconds = decodeSeconds,
+            DecodeTokPerSec = decodeForwards / decodeSeconds,
+            PrefillTokens = promptIds.Length,
+            DecodeTokens = decodeForwards,
+            VramAllocatedBytes = vramAllocated,
+            VramFreeBytes = vramFree,
+            VramTotalBytes = vramTotal,
+            HostWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64,
+            GreedyPreview = preview,
+            Note = "TTFT is the prefill. Decode tok/s excludes that first token. One warmup token and one warmup decode ran first.",
+        };
+    }
+
+    private static void PrintRuns(List<BenchmarkRun> runs)
+    {
+        foreach (BenchmarkRun run in runs)
+        {
+            if (run.Status != "measured")
+            {
+                Console.Error.WriteLine($"{run.Backend} {run.Status}: {run.Reason}");
+                continue;
+            }
+
+            Console.Error.WriteLine(
+                $"backend={run.Backend} warmup_s={run.WarmupSeconds?.ToString("F4", CultureInfo.InvariantCulture)} device={run.Device} threads={Environment.ProcessorCount} dtype={run.Dtype}");
+            Console.Error.WriteLine(
+                $"prefill_tokens={run.PrefillTokens} prefill_s={run.TtftSeconds?.ToString("F4", CultureInfo.InvariantCulture)} prefill_tok_s={run.PrefillTokPerSec?.ToString("F3", CultureInfo.InvariantCulture)}");
+            Console.Error.WriteLine(
+                $"decode_tokens={run.DecodeTokens} decode_s={run.DecodeSeconds?.ToString("F4", CultureInfo.InvariantCulture)} decode_tok_s={run.DecodeTokPerSec?.ToString("F3", CultureInfo.InvariantCulture)}");
+            if (run.VramAllocatedBytes is long vram)
+                Console.Error.WriteLine($"vram_allocated_bytes={vram} vram_free_bytes={run.VramFreeBytes} vram_total_bytes={run.VramTotalBytes}");
+        }
+        Console.Error.WriteLine("Bench is greedy. Warmup (not timed) is one token, one decode step, and one full prefill, then the cache is reset. The timed prefill is the next one. Decode is that many single-token forwards. TTFT is the prefill time.");
+    }
+
+    private static void WriteReport(string path, string prompt, int seed, float temperature, bool raw, int prefillTokens, int decodeTokens, List<BenchmarkRun> runs, string? llamaLog, string command)
+    {
+        string status = "pending";
+        string detail = "Not measured on this machine. See docs/BENCHMARK.md. Do not copy numbers from another run.";
+        string? rawLog = null;
+        if (!string.IsNullOrEmpty(llamaLog))
+        {
+            if (File.Exists(llamaLog))
+            {
+                rawLog = File.ReadAllText(llamaLog);
+                status = "raw-output";
+                detail = "llama-bench output from this machine is included and was not parsed into tok/s. The table cells stay pending on purpose.";
+            }
+            else
+            {
+                detail = $"llama-bench log was not found at {llamaLog}. Pending, not measured.";
+            }
+        }
+
+        var report = new BenchmarkReport
+        {
+            Prompt = prompt,
+            Seed = seed,
+            Temperature = temperature,
+            RawPrompt = raw,
+            PrefillTokens = prefillTokens,
+            DecodeTokens = decodeTokens,
+            Command = command,
+            OperatingSystem = RuntimeInformation.OSDescription,
+            CpuThreads = Environment.ProcessorCount,
+            Runs = runs,
+            LlamaStatus = status,
+            LlamaDetail = detail,
+            LlamaRaw = rawLog,
+        };
+
+        string? directory = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (!string.IsNullOrEmpty(directory))
+            Directory.CreateDirectory(directory);
+        File.WriteAllText(path, report.ToJson());
+        string markdown = Path.ChangeExtension(path, ".md");
+        File.WriteAllText(markdown, report.ToMarkdown());
+        Console.Error.WriteLine($"wrote {path}");
+        Console.Error.WriteLine($"wrote {markdown}");
     }
 
     private static string Rate(int tokens, double seconds)
@@ -197,10 +375,12 @@ public static class Program
     {
         Console.WriteLine(
             """
-            fractal-infer generate --model <dir> --prompt <text> [--system <text>] [--raw] [--max-new-tokens 64] [--temperature 0] [--seed 1] [--context 2048] [--no-eos]
-            fractal-infer bench --model <dir> [--prompt <text>] [--prefill-tokens 128] [--max-new-tokens 32] [--context 2048]
+            fractal-infer generate --model <dir> --prompt <text> [--system <text>] [--raw] [--backend cpu|gpu] [--max-new-tokens 64] [--temperature 0] [--seed 1] [--context 2048] [--no-eos]
+            fractal-infer bench --model <dir> [--backend cpu|gpu|both] [--prompt <text>] [--raw] [--prefill-tokens 128] [--max-new-tokens 32] [--seed 1] [--context 2048] [--out results/benchmark.json] [--llama-log results/llama-bench.txt]
 
             --raw skips the Qwen2.5-Instruct chat template. temperature 0 is greedy argmax.
+            --backend defaults to cpu. gpu needs an NVIDIA driver and the CUDA Toolkit 12.8 or newer.
+            The comparison harness is docs/BENCHMARK.md. It uses a fixed prompt and seed.
             Weights are not committed. Download them with scripts/download-qwen25-0.5b.sh.
             """);
     }

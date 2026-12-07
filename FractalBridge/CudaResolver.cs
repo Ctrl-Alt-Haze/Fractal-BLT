@@ -35,8 +35,12 @@ public static class CudaResolver
         }
         else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
         {
-            // On Linux the driver library is typically libcuda.so (often a symlink to the versioned .so).
-            return NativeLibrary.Load("libcuda.so", assembly, searchPath);
+            // The driver package ships libcuda.so.1. The unversioned libcuda.so symlink is optional.
+            if (NativeLibrary.TryLoad("libcuda.so.1", assembly, searchPath, out IntPtr versioned))
+                return versioned;
+            if (NativeLibrary.TryLoad("libcuda.so", assembly, searchPath, out IntPtr unversioned))
+                return unversioned;
+            return IntPtr.Zero;
         }
         else
         {

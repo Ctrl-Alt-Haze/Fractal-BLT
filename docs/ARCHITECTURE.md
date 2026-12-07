@@ -20,7 +20,7 @@ The KV cache is sized to the context passed to `Load` (the CLI default is 2048).
 
 - `FractalStreamer.SafetensorsHeaderParser` resolves a tensor name to a file, offset, and length. It does not decode dtypes. `FractalInfer.SafetensorsFile` does.
 - `UnbufferedFile.OpenUnbuffered` is a direct open (`O_DIRECT` on Linux, `FILE_FLAG_NO_BUFFERING` on Windows).
-- `FractalBridge.CudaNative` is a partial CUDA Driver API surface (`cuInit`, contexts, streams, `cuMemAlloc`, async memcpy, module load, `cuLaunchKernel`) plus a resolver that maps the import onto `libcuda.so` on Linux. Calling it requires a driver. Nothing in `FractalInfer` calls it.
+- `FractalBridge.CudaNative` is a CUDA Driver API surface (`cuInit`, the primary context, streams, `cuMemAlloc`, memcpy, module load, `cuLaunchKernel`) plus a resolver that maps the import onto `libcuda.so.1` or `libcuda.so` on Linux. `FractalInfer` calls it for the GPU Qwen2 path.
 - `ShannonEntropyScorer` computes a 256-bin Shannon entropy with a stack histogram.
 
 ## Experimental code
@@ -43,6 +43,22 @@ These types are still compiled. They are not the inference path.
 - There is no 1.58-bit model file that this runtime can execute.
 - There is no Near Content Model.
 
+## GPU Qwen2 path
+
+`Qwen2GpuModel` runs the same decoder on an NVIDIA GPU. The build does not link the CUDA toolkit. At runtime the process loads three libraries by name:
+
+1. The driver (`nvcuda.dll` or `libcuda.so.1`) for the primary context, device memory, and kernel launches.
+2. NVRTC (`nvrtc64_130_0.dll` / `nvrtc64_120_0.dll`, or `libnvrtc.so.13` / `.12`) to compile `QwenKernelSource` for that device's compute capability. An RTX 5070 Ti is sm_120, which needs CUDA 12.8 or newer.
+3. cuBLAS (`cublas64_13.dll` / `cublas64_12.dll`, or `libcublas.so.13` / `.12`) for the matrix products.
+
+This is P/Invoke and `NativeLibrary`, so NativeAOT still publishes on a machine with no GPU. ILGPU was not used: it compiles kernels with reflection emit, which NativeAOT does not support. A hand-written GEMM was not used: cuBLAS is what makes a later comparison with llama.cpp about the model rather than about a naive kernel.
+
+Weights are stored as IEEE fp16. `cublasGemmEx` multiplies fp16 by fp16 and accumulates in fp32 (`CUBLAS_COMPUTE_32F`, tensor cores allowed). `FRACTAL_GPU_PEDANTIC=1` switches that to `CUBLAS_COMPUTE_32F_PEDANTIC`. RMSNorm, NeoX RoPE, grouped-query attention, SwiGLU, residuals, and the embedding gather stay in fp32 kernels. The KV cache is fp32. The LM head is the tied embedding matrix when the checkpoint says so. One `Qwen2GpuModel` is not safe for concurrent `Forward` calls.
+
+The fp32 CPU model remains the reference. The GPU parity test allows a max absolute logit difference under 1.5 and requires 32 matching greedy tokens. Without a device the test is skipped. `FRACTAL_REQUIRE_GPU=1` turns that skip into a failure. No GPU speed has been measured in this tree.
+
+Attention is one launch per token per layer (one block per query head), not a fused flash-attention kernel. The GEMMs are the part cuBLAS is there for.
+
 ## Next
 
-The CPU path is the base for a CUDA port on an RTX 5070 Ti, a real ternary format, and MoE streaming. Sharding experiments for Qwen3-30B-A3B live on `local-wip/qwen3-moe-squasher` (`split_qwen3_moe.py`) and are not wired into `Qwen2Model`. A separate private C/Vulkan ternary engine is a later source of kernels, not a dependency of this tree.
+A real ternary format and MoE streaming are still open. The GPU path above is the Qwen2.5-0.5B forward, not expert paging. Sharding experiments for Qwen3-30B-A3B live on `local-wip/qwen3-moe-squasher` (`split_qwen3_moe.py`) and are not wired into `Qwen2Model`. A separate private C/Vulkan ternary engine is a later source of kernels, not a dependency of this tree.

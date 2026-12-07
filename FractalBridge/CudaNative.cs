@@ -102,6 +102,42 @@ public static partial class CudaNative
     [LibraryImport(CudaLib)]
     public static partial CUresult cuLaunchKernel(nint f, uint gridDimX, uint gridDimY, uint gridDimZ, uint blockDimX, uint blockDimY, uint blockDimZ, uint sharedMemBytes, nint hStream, nint kernelParams, nint extra);
 
+    // These values are from cuda.h and have been stable across CUDA 11–13.
+    public const int AttributeComputeCapabilityMajor = 75;
+    public const int AttributeComputeCapabilityMinor = 76;
+
+    [LibraryImport(CudaLib)]
+    public static partial CUresult cuDeviceGetCount(out int count);
+
+    [LibraryImport(CudaLib)]
+    public static partial CUresult cuDevicePrimaryCtxRetain(out nint ctx, int dev);
+
+    [LibraryImport(CudaLib)]
+    public static partial CUresult cuDevicePrimaryCtxRelease(int dev);
+
+    [LibraryImport(CudaLib)]
+    public static partial CUresult cuCtxSetCurrent(nint ctx);
+
+    [LibraryImport(CudaLib)]
+    public static partial CUresult cuMemGetInfo(out nuint free, out nuint total);
+
+    [LibraryImport(CudaLib)]
+    public static partial CUresult cuDeviceGetAttribute(out int value, int attribute, int dev);
+
+    [LibraryImport(CudaLib)]
+    public static partial CUresult cuDeviceGetName(nint name, int len, int dev);
+
+    [LibraryImport(CudaLib)]
+    public static partial CUresult cuModuleUnload(nint hmod);
+
+    public static void DeviceGetCount(out int count) => Check(cuDeviceGetCount(out count));
+    public static void PrimaryCtxRetain(out nint ctx, int dev) => Check(cuDevicePrimaryCtxRetain(out ctx, dev));
+    public static void PrimaryCtxRelease(int dev) => Check(cuDevicePrimaryCtxRelease(dev));
+    public static void CtxSetCurrent(nint ctx) => Check(cuCtxSetCurrent(ctx));
+    public static void MemGetInfo(out nuint free, out nuint total) => Check(cuMemGetInfo(out free, out total));
+    public static void DeviceGetAttribute(out int value, int attribute, int dev) => Check(cuDeviceGetAttribute(out value, attribute, dev));
+    public static void ModuleUnload(nint module) => Check(cuModuleUnload(module));
+
     [LibraryImport(CudaLib)]
     public static partial CUresult cuGetErrorString(CUresult error, out nint pStr);
 
