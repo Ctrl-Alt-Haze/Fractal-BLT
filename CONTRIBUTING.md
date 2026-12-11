@@ -34,5 +34,6 @@ GitHub Actions ran on 7 December 2026 for pull request #4. The Linux and Windows
 ## What helps right now
 
 - Re-run `scripts/quickstart.sh` and `fractal-infer bench` on another CPU and paste the lines.
-- Re-run `docs/BENCHMARK.md` on the RTX 5070 Ti and paste the median, min, and max, plus the hardware. Logits were checked there on 7 December 2026, before the fused GEMMs and the CUDA graph. Those later changes still need a parity re-run (`FRACTAL_REQUIRE_GPU=1`) and a median from the new harness. Do not paste a single-pass tok/s.
+- A median from `docs/BENCHMARK.md` on the RTX 5070 Ti. Logits were checked there on 7 December 2026, on the separate-GEMM path. The fused path and the CUDA graph were checked on an A100 on 11 December 2026 (commit `e48cdc7`). Do not paste a single-pass tok/s, and do not paste the A100 numbers as if they were that card.
+- A llama.cpp fp16 `llama-bench` log from the A100 run, or from the 5070 Ti. That row is still pending.
 - Doc fixes that remove a claim the code does not back.

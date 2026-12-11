@@ -34,6 +34,22 @@ public class EndToEndSmokeTests : IDisposable
     }
 
     [Fact]
+    public void MoEBlock_CpuPath_AllocatesHostMemoryWithoutCuda()
+    {
+        using var block = new MoEBlock(_pageSize, useCuda: false);
+        Assert.Equal(IntPtr.Zero, block.DevicePtr);
+        unsafe
+        {
+            Assert.True(block.HostPtr != null);
+            var span = new Span<byte>(block.HostPtr, 4);
+            span[0] = 7;
+            Assert.Equal(7, span[0]);
+        }
+
+        block.Dispose();
+    }
+
+    [Fact]
     public async Task AsyncPipelineCoordinator_CpuPath_CopiesFileBytesIntoHostBlocks()
     {
         long[] offsets = { _pageSize, _pageSize + 42 };

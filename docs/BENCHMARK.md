@@ -1,6 +1,26 @@
 # Benchmark Qwen2.5-0.5B on your PC
 
-This measures Fractal-BLT on the CPU and, if the GPU stack loads, on the GPU. It does not ship speeds. The results file from your machine is the measurement. Until you run it, every speed below is **pending**.
+This measures Fractal-BLT on the CPU and, if the GPU stack loads, on the GPU. One GPU run is published below. The empty table is for the next machine. Do not replace the A100 row with a number from a different GPU.
+
+## Published: NVIDIA A100-SXM4-40GB, 11 December 2026
+
+Commit `e48cdc7`. Google Colab, Ubuntu 24.04.5 LTS, driver 580.82.07, CUDA Toolkit 13.0, .NET 10.0.405, 12 CPU threads. Qwen2.5-0.5B-Instruct. Prompt `The capital of France is`, raw, seed 1, temperature 0. 128 prefill tokens, 32 decode forwards. Median of 5 measured passes after 2 discarded warmups. GPU decode used the CUDA graph (`Decode launch: cuda-graph`). The same commit with `FRACTAL_GPU_EAGER=1` passed the 23 inference tests; that switch was not the timed run.
+
+| Backend | Prompt tok/s | Decode tok/s | TTFT | VRAM |
+| --- | --- | --- | --- | --- |
+| Fractal GPU (fp16 weights, fp32 accumulate, A100-SXM4-40GB) | 21532.1 (21515.1–21616.1) | 335.28 (334.89–335.372) | 0.0059446 s | 1294078596 bytes (1234 MiB) |
+| Fractal CPU (fp32, AVX-512, 12 threads, same machine) | 92.5663 (88.3802–92.6462) | 18.5661 (18.0712–18.8573) | 1.38279 s | n/a |
+| llama.cpp fp16 GGUF on this A100 | pending | pending | pending | pending |
+
+llama.cpp was not run on this A100. Leave that row pending until a log from this class of machine exists.
+
+On that Colab VM, `FRACTAL_REQUIRE_GPU=1` and `FRACTAL_REQUIRE_HF_PARITY=1`: all 23 `FractalInfer.Tests` passed. Hugging Face max absolute logit difference 4.43458557e-05 at vocab index 82956, greedy 32 of 32. GPU versus CPU max absolute logit difference 0.0116715431 at vocab index 40958, greedy 32 of 32.
+
+An RTX 5070 Ti (Windows, driver 621.40, CUDA Toolkit 13.0, .NET 10.0.401, 7 December 2026) passed all 18 `FractalInfer.Tests` on the separate-GEMM path, before the fused GEMMs and the graph. Hugging Face max absolute logit difference 3.98159027e-05, greedy 32 of 32. GPU versus CPU max absolute logit difference 0.0142903328, greedy 32 of 32. That card has no median speed yet. Do not copy the A100 tok/s onto it.
+
+## Your machine
+
+The results file from your machine is the measurement. Until you run it, every speed in the next table is **pending**.
 
 Fixed run: prompt `The capital of France is`, no chat template, seed `1`, temperature `0` (greedy), 128 prefill tokens, 32 decode forwards after the first token, context 2048. TTFT is the prefill. Decode tok/s does not include that first token. The 128-token prefill is that prompt repeated until the count is full. The greedy preview therefore repeats the prompt. That is the input, not a chat answer.
 
@@ -12,13 +32,13 @@ Each measured pass is timed on its own, after a cache reset. The harness first p
 | Fractal GPU (fp16 weights, fp32 accumulate) | pending | pending | pending | pending |
 | llama.cpp fp16 GGUF | pending | pending | pending | pending |
 
-Do not paste numbers from another machine into the README.
+A new machine's median belongs in the README only with the GPU name, the commit, the date, the driver, the toolkit, and the run count. Do not overwrite the A100 row with a different GPU.
 
 ## Windows
 
 1. Install a current NVIDIA driver for the RTX 5070 Ti from [nvidia.com/Download](https://www.nvidia.com/Download/index.aspx). CUDA 13 needs driver **580 or newer**.
 2. Open PowerShell and run `nvidia-smi`. The table should name the RTX 5070 Ti.
-3. Install the CUDA Toolkit **12.8 or newer**. 12.8 is the first release with sm_120. In late 2026 the current toolkit is CUDA 13.x: [developer.nvidia.com/cuda-downloads](https://developer.nvidia.com/cuda-downloads). The Windows toolkit does not install the display driver. Do step 1 first.
+3. Install the CUDA Toolkit **12.8 or newer**. 12.8 is the first release with sm_120. In late 2026 the current toolkit is CUDA 13.x: [developer.nvidia.com/cuda-downloads](https://developer.nvidia.com/cuda-downloads). The Windows toolkit does not install the display driver. Do step 1 first. Fractal-BLT does not link a CUDA version at build time. It loads the driver, cuBLAS 13 (then 12), and NVRTC 13 (then 12) by name, so CUDA Toolkit 13.5 is picked up the same way, with no rebuild. Toolkit 13.5 needs an R620 or newer driver. The A100 and RTX 5070 Ti numbers above were measured with toolkit 13.0.
 4. Close PowerShell. Open a new window. Run `nvcc --version`. It should print 12.8 or newer.
 5. Install the [.NET 10 SDK](https://dotnet.microsoft.com/download). Run `dotnet --version`.
 6. Clone this repo and `cd` into it.
@@ -36,7 +56,7 @@ powershell -ExecutionPolicy Bypass -File scripts\bench.ps1
 
 9. Open `results\benchmark.md` (and `results\benchmark.json`). Those files are gitignored. CPU rows are from this PC. The GPU headline cells are medians. If the GPU row says skipped, the usual cause is an old window that cannot see `CUDA_PATH`. Close it, open a new one, and run step 8 again. If it says it could not open `cuda_fp16.h`, set `CUDA_PATH` to the toolkit root (the folder that contains `include\cuda_fp16.h`) and open a new window. That message is a missing header, not an old toolkit. If it says NVRTC does not know `compute_120`, the toolkit is older than 12.8.
 
-A run on 7 December 2026 used driver 621.40, CUDA Toolkit 13.0, and .NET 10.0.401. After the `_v2` driver entry points and the include path, all 18 `FractalInfer.Tests` passed (`FRACTAL_REQUIRE_GPU=1` and `FRACTAL_REQUIRE_HF_PARITY=1`). Hugging Face max absolute logit difference 3.98159027e-05, greedy 32 of 32. GPU versus CPU max absolute logit difference 0.0142903328, greedy 32 of 32. Those logits are from the separate-GEMM path. The fused GEMMs, batched attention, and CUDA graph in this tree have not been re-run on the card. Do not copy a tok/s from that day into the table. Single passes moved around with the clocks. Re-run this harness and paste the median.
+A run on 7 December 2026 used driver 621.40, CUDA Toolkit 13.0, and .NET 10.0.401. After the `_v2` driver entry points and the include path, all 18 `FractalInfer.Tests` passed (`FRACTAL_REQUIRE_GPU=1` and `FRACTAL_REQUIRE_HF_PARITY=1`). Hugging Face max absolute logit difference 3.98159027e-05, greedy 32 of 32. GPU versus CPU max absolute logit difference 0.0142903328, greedy 32 of 32. Those logits are from the separate-GEMM path. The fused GEMMs, batched attention, and CUDA graph have not been re-run on that card. They were re-run on the A100 on 11 December 2026. Do not copy a tok/s from 7 December into the table. Single passes moved around with the clocks. Re-run this harness and paste the median.
 
 GPU weights are fp16. The matmul accumulates in fp32. Attention, RoPE, RMSNorm, and SwiGLU stay fp32. `FRACTAL_GPU_PEDANTIC=1` asks cuBLAS for IEEE fp32 math and turns tensor cores off. It is slower. Use it only if greedy tokens disagree with the CPU run.
 
