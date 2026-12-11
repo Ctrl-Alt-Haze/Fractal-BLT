@@ -18,59 +18,52 @@ public unsafe class MoEBlock : IDisposable
     public long Capacity { get; }
     public BlockState State { get; set; }
     public long ValidBytes { get; set; }
-    private readonly bool _useCuda;
-    private CudaPrimaryContext? _context;
+    private readonly CudaContext? _context;
+    private readonly bool _ownsContext;
     private bool _hostRegistered;
     private bool _disposed;
 
     public MoEBlock(long capacity, bool useCuda = true)
+        : this(capacity, useCuda ? new CudaContext() : null, ownsContext: useCuda)
+    {
+    }
+
+    internal MoEBlock(long capacity, CudaContext context)
+        : this(capacity, context, ownsContext: false)
+    {
+    }
+
+    private MoEBlock(long capacity, CudaContext? context, bool ownsContext)
     {
         Capacity = capacity;
         State = BlockState.Empty;
         ValidBytes = 0;
-        _useCuda = useCuda;
+        _context = context;
+        _ownsContext = ownsContext;
 
         int pageSize = Environment.SystemPageSize;
         long allocSize = (capacity + pageSize - 1) & ~(pageSize - 1);
-
-        // Pre-allocate page-aligned unmanaged host memory
         HostPtr = NativeMemory.AlignedAlloc((nuint)allocSize, (nuint)pageSize);
-
-        if (!useCuda)
+        if (context == null)
             return;
 
-        // cuMemHostRegister and cuMemAlloc need a current context. The staging
-        // buffer is constructed before the pipeline creates its stream, so the
-        // block retains the primary context itself and releases that retain on dispose.
-        CudaPrimaryContext? context = null;
         try
         {
-            context = new CudaPrimaryContext();
-            CudaNative.MemHostRegister((IntPtr)HostPtr, (nuint)allocSize, 0);
+            // cuMemHostRegister returns 201 when this thread has no current context.
+            // cuCtxCreate above (or the shared context) is made current on this thread first.
+            context.MakeCurrent();
+            CudaNative.Require(CudaNative.cuMemHostRegister((IntPtr)HostPtr, (nuint)allocSize, 0), "cuMemHostRegister_v2");
             _hostRegistered = true;
-            CudaNative.MemAlloc(out IntPtr dPtr, (nuint)allocSize);
+            CudaNative.Require(CudaNative.cuMemAlloc(out IntPtr dPtr, (nuint)allocSize), "cuMemAlloc_v2");
             DevicePtr = dPtr;
-            _context = context;
-            context = null;
         }
         catch
         {
-            _context ??= context;
-            context = null;
-            try
-            {
-                CleanupCuda();
-            }
-            finally
-            {
-                _context?.Dispose();
-                _context = null;
-                if (HostPtr != null)
-                {
-                    NativeMemory.AlignedFree(HostPtr);
-                    HostPtr = null;
-                }
-            }
+            CleanupCuda();
+            if (_ownsContext)
+                context.Dispose();
+            NativeMemory.AlignedFree(HostPtr);
+            HostPtr = null;
             throw;
         }
     }
@@ -88,15 +81,12 @@ public unsafe class MoEBlock : IDisposable
             HostPtr = null;
         }
 
-        _context?.Dispose();
-        _context = null;
+        if (_ownsContext)
+            _context?.Dispose();
     }
 
     private void CleanupCuda()
     {
-        if (!_useCuda)
-            return;
-
         if (_context == null)
             return;
 
@@ -108,17 +98,20 @@ public unsafe class MoEBlock : IDisposable
         {
             return;
         }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
 
         if (_hostRegistered && HostPtr != null)
         {
             try
             {
-                CudaNative.MemHostUnregister((IntPtr)HostPtr);
+                CudaNative.Require(CudaNative.cuMemHostUnregister((IntPtr)HostPtr), "cuMemHostUnregister");
                 _hostRegistered = false;
             }
             catch (CudaException)
             {
-                // The retain is still released by the caller.
             }
         }
 
@@ -126,7 +119,7 @@ public unsafe class MoEBlock : IDisposable
         {
             try
             {
-                CudaNative.MemFree(DevicePtr);
+                CudaNative.Require(CudaNative.cuMemFree(DevicePtr), "cuMemFree_v2");
                 DevicePtr = IntPtr.Zero;
             }
             catch (CudaException)
@@ -138,32 +131,47 @@ public unsafe class MoEBlock : IDisposable
 
 /// <summary>
 /// Manages a staging ring of pre-allocated blocks for double/triple buffering.
+/// When CUDA is on, one <see cref="CudaContext"/> is created before any block and
+/// destroyed after every block has freed its device memory.
 /// </summary>
 public class MoEStagingBuffer : IDisposable
 {
+    private readonly CudaContext? _context;
     public MoEBlock[] Blocks { get; }
 
     public MoEStagingBuffer(int ringSize, long blockCapacity, bool useCuda = true)
     {
+        if (useCuda)
+            _context = new CudaContext();
+
         Blocks = new MoEBlock[ringSize];
-        for (int i = 0; i < ringSize; i++)
+        try
         {
-            try
-            {
-                Blocks[i] = new MoEBlock(blockCapacity, useCuda);
-            }
-            catch
-            {
-                for (int made = 0; made < i; made++)
-                    Blocks[made].Dispose();
-                throw;
-            }
+            for (int i = 0; i < ringSize; i++)
+                Blocks[i] = _context == null
+                    ? new MoEBlock(blockCapacity, useCuda: false)
+                    : new MoEBlock(blockCapacity, _context);
         }
+        catch
+        {
+            foreach (MoEBlock block in Blocks)
+                block?.Dispose();
+            _context?.Dispose();
+            throw;
+        }
+    }
+
+    public void MakeCurrent()
+    {
+        if (_context == null)
+            throw new InvalidOperationException("This staging buffer was created with useCuda: false.");
+        _context.MakeCurrent();
     }
 
     public void Dispose()
     {
         foreach (MoEBlock block in Blocks)
             block?.Dispose();
+        _context?.Dispose();
     }
 }

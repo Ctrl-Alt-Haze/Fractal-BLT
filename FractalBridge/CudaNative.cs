@@ -120,6 +120,9 @@ public static partial class CudaNative
     [LibraryImport(CudaLib)]
     public static partial CUresult cuCtxSetCurrent(nint ctx);
 
+    [LibraryImport(CudaLib)]
+    public static partial CUresult cuCtxGetCurrent(out nint ctx);
+
     [LibraryImport(CudaLib, EntryPoint = "cuMemGetInfo_v2")]
     public static partial CUresult cuMemGetInfo(out nuint free, out nuint total);
 
@@ -135,7 +138,8 @@ public static partial class CudaNative
     public static void DeviceGetCount(out int count) => Check(cuDeviceGetCount(out count));
     public static void PrimaryCtxRetain(out nint ctx, int dev) => Check(cuDevicePrimaryCtxRetain(out ctx, dev));
     public static void PrimaryCtxRelease(int dev) => Check(cuDevicePrimaryCtxRelease(dev));
-    public static void CtxSetCurrent(nint ctx) => Check(cuCtxSetCurrent(ctx));
+    public static void CtxSetCurrent(nint ctx) => Require(cuCtxSetCurrent(ctx), "cuCtxSetCurrent");
+    public static void CtxGetCurrent(out nint ctx) => Require(cuCtxGetCurrent(out ctx), "cuCtxGetCurrent");
     public static void MemGetInfo(out nuint free, out nuint total) => Check(cuMemGetInfo(out free, out total));
     public static void DeviceGetAttribute(out int value, int attribute, int dev) => Check(cuDeviceGetAttribute(out value, attribute, dev));
     public static void ModuleUnload(nint module) => Check(cuModuleUnload(module));
@@ -174,16 +178,18 @@ public static partial class CudaNative
     /// Evaluates a CUDA result code and throws a detailed CudaException if it indicates failure.
     /// </summary>
     /// <param name="result">The CUresult from a CUDA Driver API call.</param>
-    public static void Check(CUresult result)
+    public static void Check(CUresult result) => Require(result, null);
+
+    public static void Require(CUresult result, string? call)
     {
-        if (result != CUresult.CUDA_SUCCESS)
-        {
-            string errorMessage = "Unknown Error";
-            if (cuGetErrorString(result, out nint pStr) == CUresult.CUDA_SUCCESS && pStr != 0)
-            {
-                errorMessage = Marshal.PtrToStringUTF8(pStr) ?? errorMessage;
-            }
-            throw new CudaException(result, errorMessage);
-        }
+        if (result == CUresult.CUDA_SUCCESS)
+            return;
+
+        string errorMessage = "Unknown Error";
+        if (cuGetErrorString(result, out nint pStr) == CUresult.CUDA_SUCCESS && pStr != 0)
+            errorMessage = Marshal.PtrToStringUTF8(pStr) ?? errorMessage;
+        if (!string.IsNullOrEmpty(call))
+            errorMessage = call + ": " + errorMessage;
+        throw new CudaException(result, errorMessage);
     }
 }

@@ -9,6 +9,7 @@ using FractalBridge;
 
 namespace FractalStreamer.Tests;
 
+[Collection("streamer-cuda")]
 public class FractalIntegrationTests
 {
     // The PTX payload for our tests, identical to the one in FractalServe.

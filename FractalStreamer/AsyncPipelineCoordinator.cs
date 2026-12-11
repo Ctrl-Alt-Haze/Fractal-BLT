@@ -14,7 +14,6 @@ public class AsyncPipelineCoordinator : IDisposable
     private readonly MoEStagingBuffer _stagingBuffer;
     private readonly ITensorStreamer _streamer;
     private readonly Channel<MoEBlock> _gpuQueue;
-    private CudaPrimaryContext? _primary;
     private IntPtr _cudaStream;
     private readonly bool _useCuda;
     public MoEStagingBuffer StagingBuffer => _stagingBuffer;
@@ -30,19 +29,10 @@ public class AsyncPipelineCoordinator : IDisposable
 
         if (_useCuda)
         {
-            // Same primary context the blocks allocated in. A private cuCtxCreate
-            // would be a different context, and the copies could not see that memory.
-            _primary = new CudaPrimaryContext();
-            try
-            {
-                CudaNative.StreamCreate(out _cudaStream, 0);
-            }
-            catch
-            {
-                _primary.Dispose();
-                _primary = null;
-                throw;
-            }
+            // The blocks allocated in the buffer's context. A second cuCtxCreate
+            // would not see that device memory.
+            _stagingBuffer.MakeCurrent();
+            CudaNative.StreamCreate(out _cudaStream, 0);
         }
     }
 
@@ -115,7 +105,7 @@ public class AsyncPipelineCoordinator : IDisposable
                 if (_useCuda)
                 {
                     // The current context is per thread, and this loop resumes after await.
-                    _primary!.MakeCurrent();
+                    _stagingBuffer.MakeCurrent();
                     unsafe
                     {
                         CudaNative.MemcpyHtoDAsync(
@@ -146,17 +136,15 @@ public class AsyncPipelineCoordinator : IDisposable
     {
         if (!_disposed)
         {
-            if (_primary != null)
+            if (_useCuda)
             {
-                try { _primary.MakeCurrent(); } catch (CudaException) { }
+                try { _stagingBuffer.MakeCurrent(); } catch (Exception ex) when (ex is CudaException or ObjectDisposedException or InvalidOperationException) { }
             }
             if (_cudaStream != IntPtr.Zero)
             {
                 try { CudaNative.StreamDestroy(_cudaStream); } catch (CudaException) { }
                 _cudaStream = IntPtr.Zero;
             }
-            _primary?.Dispose();
-            _primary = null;
             _disposed = true;
         }
     }

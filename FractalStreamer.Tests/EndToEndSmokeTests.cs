@@ -6,6 +6,7 @@ using Xunit;
 
 namespace FractalStreamer.Tests;
 
+[Collection("streamer-cuda")]
 public class EndToEndSmokeTests : IDisposable
 {
     private readonly string _tempFilePath;
