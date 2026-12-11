@@ -8,4 +8,7 @@
     <IsAotCompatible>true</IsAotCompatible>
     <RootNamespace>FractalInfer</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\FractalBridge\FractalBridge.csproj" />
+  </ItemGroup>
 </Project>

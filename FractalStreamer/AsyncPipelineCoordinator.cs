@@ -14,7 +14,6 @@ public class AsyncPipelineCoordinator : IDisposable
     private readonly MoEStagingBuffer _stagingBuffer;
     private readonly ITensorStreamer _streamer;
     private readonly Channel<MoEBlock> _gpuQueue;
-    private IntPtr _cudaContext;
     private IntPtr _cudaStream;
     private readonly bool _useCuda;
     public MoEStagingBuffer StagingBuffer => _stagingBuffer;
@@ -30,11 +29,10 @@ public class AsyncPipelineCoordinator : IDisposable
 
         if (_useCuda)
         {
-            // Initialize CUDA context and stream (assuming device 0 for scaffolding)
-            CudaNative.cuInit(0);
-            CudaNative.cuDeviceGet(out int device, 0);
-            CudaNative.cuCtxCreate(out _cudaContext, 0, device);
-            CudaNative.cuStreamCreate(out _cudaStream, 0);
+            // The blocks allocated in the buffer's context. A second cuCtxCreate
+            // would not see that device memory.
+            _stagingBuffer.MakeCurrent();
+            CudaNative.StreamCreate(out _cudaStream, 0);
         }
     }
 
@@ -106,10 +104,11 @@ public class AsyncPipelineCoordinator : IDisposable
 
                 if (_useCuda)
                 {
+                    // The current context is per thread, and this loop resumes after await.
+                    _stagingBuffer.MakeCurrent();
                     unsafe
                     {
-                        // Submit async HtoD memory copy on the dedicated stream
-                        CudaNative.cuMemcpyHtoDAsync(
+                        CudaNative.MemcpyHtoDAsync(
                             block.DevicePtr,
                             (IntPtr)block.HostPtr,
                             (nuint)block.ValidBytes,
@@ -117,7 +116,7 @@ public class AsyncPipelineCoordinator : IDisposable
                     }
 
                     // Synchronize stream (blocks GPU thread, but not Disk thread)
-                    CudaNative.cuStreamSynchronize(_cudaStream);
+                    CudaNative.StreamSynchronize(_cudaStream);
                 }
 
                 // Recycle the block
@@ -137,15 +136,14 @@ public class AsyncPipelineCoordinator : IDisposable
     {
         if (!_disposed)
         {
+            if (_useCuda)
+            {
+                try { _stagingBuffer.MakeCurrent(); } catch (Exception ex) when (ex is CudaException or ObjectDisposedException or InvalidOperationException) { }
+            }
             if (_cudaStream != IntPtr.Zero)
             {
-                try { CudaNative.cuStreamDestroy(_cudaStream); } catch { }
+                try { CudaNative.StreamDestroy(_cudaStream); } catch (CudaException) { }
                 _cudaStream = IntPtr.Zero;
-            }
-            if (_cudaContext != IntPtr.Zero)
-            {
-                try { CudaNative.cuCtxDestroy(_cudaContext); } catch { }
-                _cudaContext = IntPtr.Zero;
             }
             _disposed = true;
         }

@@ -2,7 +2,7 @@
 
 ## How you checked it
 
-GitHub Actions is not running (the account is billing-locked). Paste the local command and the result.
+GitHub Actions ran on 7 December 2026 (Linux and Windows, pull request #4). Paste the local command and the result as well.
 
 - [ ] `dotnet build Fractal-BLT.slnx -c Release`
 - [ ] `dotnet test Fractal-BLT.slnx -c Release` (say whether `model.safetensors` was present)

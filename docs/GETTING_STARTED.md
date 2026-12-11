@@ -5,7 +5,7 @@ title: Getting Started
 
 # Getting Started
 
-The path that generates text is the CPU CLI, not the PowerShell bootstrapper:
+The path that generates text is `fractal-infer`, not the PowerShell bootstrapper. CPU is the default. `--backend gpu` needs a CUDA driver and toolkit. The Windows steps for that, and for a llama.cpp comparison, are [BENCHMARK.md](BENCHMARK.md). Commit `e48cdc7` has A100-SXM4-40GB medians in that file (11 December 2026). The RTX 5070 Ti has a logit check from 7 December 2026 and no median speed yet. llama.cpp on the A100 was not run.
 
 ```bash
 bash scripts/download-qwen25-0.5b.sh models/Qwen2.5-0.5B-Instruct

@@ -6,6 +6,7 @@ using Xunit;
 
 namespace FractalStreamer.Tests;
 
+[Collection("streamer-cuda")]
 public class EndToEndSmokeTests : IDisposable
 {
     private readonly string _tempFilePath;
@@ -31,6 +32,22 @@ public class EndToEndSmokeTests : IDisposable
         {
             File.Delete(_tempFilePath);
         }
+    }
+
+    [Fact]
+    public void MoEBlock_CpuPath_AllocatesHostMemoryWithoutCuda()
+    {
+        using var block = new MoEBlock(_pageSize, useCuda: false);
+        Assert.Equal(IntPtr.Zero, block.DevicePtr);
+        unsafe
+        {
+            Assert.True(block.HostPtr != null);
+            var span = new Span<byte>(block.HostPtr, 4);
+            span[0] = 7;
+            Assert.Equal(7, span[0]);
+        }
+
+        block.Dispose();
     }
 
     [Fact]
