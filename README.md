@@ -1,6 +1,23 @@
 # Fractal-BLT
 
-**A float32 CPU decoder for Qwen2.5-0.5B-Instruct, written in C# on .NET 10.**
+**First-Principles `.NET 10 NativeAOT` & CUDA LLM Inference Engine**
+
+## Overview
+
+Fractal-BLT is a bare-metal C# / `.NET 10 NativeAOT` inference engine built from first principles to run local LLMs without Python runtime dependencies. Today it runs a Hugging Face parity-verified decoder for **`Qwen2.5-0.5B-Instruct`** on CPU (float32, AVX2/AVX-512) and NVIDIA CUDA (fp16 weights, fp32 accumulate, NVRTC kernels, cuBLAS, and CUDA graphs), while laying low-level streaming foundations (`SafetensorsHeaderParser`, unbuffered `O_DIRECT`/`FILE_FLAG_NO_BUFFERING` I/O, and `cuFile` P/Invoke) toward 1.58-bit ternary quantization and NVMe-to-VRAM MoE expert paging (`Qwen3-30B-A3B`).
+
+### Key Architecture Highlights (Implemented Today)
+
+* **Bare-Metal `.NET 10 NativeAOT` CLI & Tokenizer:** Pure C# BPE tokenizer (`tokenizer.json`) and decoder compiled ahead-of-time for `linux-x64` and `win-x64` with no Python runtime in the inference path.
+* **Verified Hugging Face Logit Parity:** `32/32` greedy tokens matched (`4.43e-5` max absolute logit difference vs Hugging Face float32 eager on `Qwen2.5-0.5B-Instruct`).
+* **Direct CUDA Driver / NVRTC / cuBLAS / CUDA Graphs:** Custom P/Invoke GPU backend achieving **21,532.1 tok/s prompt** and **335.28 tok/s decode** (median of 5 on A100-SXM4-40GB), with `32/32` parity validated on NVIDIA RTX 5070 Ti (`sm_120`, CUDA 13.0).
+* **Low-Level Streaming Primitives (Active Roadmap):** Sharded `safetensors` header parser, unbuffered NVMe I/O (`UnbufferedFile`), and `CuFileNative` / `CuFileReader` bindings built for upcoming MoE expert streaming.
+
+---
+
+## Measured Benchmarks (`Qwen2.5-0.5B-Instruct`)
+
+### CPU — 6 December 2026 (Intel Xeon, AVX-512)
 
 Measured once on 6 December 2026. Machine: 4 vCPUs, Intel Xeon family 6 model 207, AVX-512, no GPU. Prompt: `The capital of France is`. Weights already in memory. NativeAOT used the build CPU (`simd=avx512`).
 
@@ -12,6 +29,8 @@ Measured once on 6 December 2026. Machine: 4 vCPUs, Intel Xeon family 6 model 20
 | Decode | 32 single-token forwards in 1.744 s, **18.3 tok/s** |
 
 The JIT build on the same command was 106.4 tok/s prefill and 18.8 tok/s decode. This is one run of a 0.5B dense model in float32. It is a CPU number. Mixture-of-experts paging is still planned.
+
+### GPU — 11 December 2026 (NVIDIA A100-SXM4-40GB, CUDA Graph)
 
 Measured on 11 December 2026. Commit `e48cdc7`. Machine: Google Colab, NVIDIA A100-SXM4-40GB, Ubuntu 24.04.5 LTS, driver 580.82.07, CUDA Toolkit 13.0, .NET 10.0.405, 12 CPU threads, AVX-512. Same prompt, raw, seed 1, temperature 0, 128 prefill tokens, 32 decode forwards. Median of 5 measured passes after 2 discarded warmups. GPU weights are fp16 with fp32 accumulate. Decode used the CUDA graph.
 
@@ -28,13 +47,33 @@ Measured on 11 December 2026. Commit `e48cdc7`. Machine: Google Colab, NVIDIA A1
 
 `FRACTAL_REQUIRE_GPU=1` and `FRACTAL_REQUIRE_HF_PARITY=1`: all 23 `FractalInfer.Tests` passed. Hugging Face float32 eager: max absolute logit difference 4.43458557e-05 at vocab index 82956, greedy 32 of 32. GPU versus the float32 CPU: max absolute logit difference 0.0116715431 at vocab index 40958 (tolerance 1.5), greedy 32 of 32. The same tests with `FRACTAL_GPU_EAGER=1` also passed 23 of 23. That eager switch was not the timed run.
 
-An RTX 5070 Ti (Windows, driver 621.40, CUDA Toolkit 13.0, .NET 10.0.401) was checked on 7 December 2026, on the separate-GEMM path, before the fused GEMMs and the CUDA graph. All 18 `FractalInfer.Tests` passed with both require flags. Hugging Face: max absolute logit difference 3.98159027e-05 at vocab index 45377, greedy 32 of 32. GPU versus CPU: 0.0142903328 at vocab index 42960, greedy 32 of 32. A median speed for that card is not in this file.
+### GPU Parity Check — 7 December 2026 (NVIDIA RTX 5070 Ti, `sm_120`)
+
+An RTX 5070 Ti (Windows, driver 621.40, CUDA Toolkit 13.0, .NET 10.0.401) was checked on 7 December 2026, on the separate-GEMM path, before the fused GEMMs and the CUDA graph. All 18 `FractalInfer.Tests` passed with both require flags. Hugging Face: max absolute logit difference 3.98159027e-05 at vocab index 45377, greedy 32 of 32. GPU versus CPU: 0.0142903328 at vocab index 42960, greedy 32 of 32. A 5-run median speed for that card on `e48cdc7` is not in this file yet (see [docs/BENCHMARK.md](docs/BENCHMARK.md)).
+
+---
+
+## Hardware Testbench & VRAM Scaling Targets
+
+Local development runs on **AMD Ryzen 9 5950X (AM4) · NVIDIA RTX 5070 Ti (16GB VRAM) · 32GB DDR4 3200MHz · Windows 11**.
+
+| Workload / Milestone | Current State | Active Bottleneck on 16GB / AM4 | Target: RTX 5090 (32GB) / AM5 |
+| :--- | :--- | :--- | :--- |
+| **`Qwen2.5-0.5B-Instruct` (CUDA fp16 / fp32 acc)** | **Working & Parity-Verified** (`32/32` greedy match; A100: `21,532 tok/s` prompt, `335.3 tok/s` decode, `1,234 MiB` VRAM) | Fits comfortably in 16GB; RTX 5070 Ti `sm_120` 5-run CUDA-graph median vs `llama.cpp` pending | Full Blackwell (`sm_120`) throughput & memory-bandwidth comparison |
+| **1.58-Bit Ternary & Sharded MoE (`Qwen3-30B-A3B`)** | **Active Roadmap** (sharding script on `local-wip/qwen3-moe-squasher`; kernel & paging in progress — see Roadmap) | 16GB VRAM ceiling and PCIe 4.0 / DDR4-3200 host-to-device bandwidth limit large-model staging and expert residency | 32GB GDDR7 resident expert capacity + PCIe 5.0 / DDR5 streaming benchmarks |
+| **Simultaneous UE5.8 + Local Inference** | **Hardware-Constrained** | 16GB VRAM exhausted when running Lumen/Nanite alongside model weights; 32GB DDR4 caps preprocessing | Co-resident 3D engine + local LLM testing without OOM fallback |
+
+> **Partnerships & Hardware Testing:** Interested in benchmarking Fractal-BLT on Blackwell workstations (RTX 5090 / RTX PRO) or AM5 platforms? Reach out at `ctddestiny@outlook.com` · Live demos & portal: [Opure Interactive Portal](https://saddlebrown-snake-437866.hostingersite.com).
+
+---
 
 ## Quickstart
 
 Install the .NET 10 SDK, clone the repo, and run:
 
 ```bash
+git clone https://github.com/Ctrl-Alt-Haze/Fractal-BLT.git
+cd Fractal-BLT
 bash scripts/quickstart.sh
 ```
 
@@ -84,7 +123,11 @@ dotnet run --project FractalInfer.Cli -c Release -- bench \
 NativeAOT:
 
 ```bash
+# Linux (x64)
 dotnet publish FractalInfer.Cli/FractalInfer.Cli.csproj -c Release -r linux-x64 --self-contained true /p:PublishAot=true
+
+# Windows (x64)
+dotnet publish FractalInfer.Cli/FractalInfer.Cli.csproj -c Release -r win-x64 --self-contained true /p:PublishAot=true
 ```
 
 That publish defaults to the build CPU's instruction set. CI publishes `x86-64-v3` (AVX2) so the artifact does not require AVX-512. A baseline publish (SSE only) is much slower because NativeAOT then deletes the AVX branches.
